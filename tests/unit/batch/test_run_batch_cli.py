@@ -9,7 +9,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import run_batch
 from tests.fixtures.mock_clients import build_dummy_settings
 from tests.unit.batch.test_planner_and_runner import (
     _build_manifest_payload,
@@ -162,8 +161,7 @@ def test_cli_budget_exceeded_and_invalid_manifest_exit_one(tmp_path: Path) -> No
     assert err_missing["error"]["code"] == "E7001_BATCH_MANIFEST_INVALID"
 
 
-def test_root_run_batch_help_executes_without_ai_agent() -> None:
-    assert callable(run_batch.main)
+def test_root_run_batch_help_and_dry_run_execute_without_ai_agent(tmp_path: Path) -> None:
     proc = subprocess.run(
         [sys.executable, str(REPO_ROOT / "run_batch.py"), "--help"],
         capture_output=True,
@@ -173,3 +171,21 @@ def test_root_run_batch_help_executes_without_ai_agent() -> None:
     assert proc.returncode == 0
     assert "--manifest" in proc.stdout
     assert "--dry-run" in proc.stdout
+
+    manifest_path = _write_manifest(tmp_path, count=2, batch_id="batch-subproc-dry")
+    dry_proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "run_batch.py"),
+            "--manifest",
+            str(manifest_path),
+            "--dry-run",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dry_proc.returncode == 0
+    dry_payload = json.loads(dry_proc.stdout)
+    assert dry_payload["dry_run"] is True
+    assert dry_payload["total_items"] == 2

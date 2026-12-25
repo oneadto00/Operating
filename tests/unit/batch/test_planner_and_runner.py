@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import threading
 import time
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -58,7 +57,7 @@ def _write_valid_publish_package(
         "Dialogue: 0,0:00:00.00,0:00:45.00,AIDisclosure,,0,0,0,,AI生成合成内容\n",
         encoding="utf-8",
     )
-    disclosure = build_ai_disclosure(generated_at=datetime(2026, 12, 25, 10, 0, tzinfo=UTC))
+    disclosure = build_ai_disclosure()
     (package_dir / "copy.txt").write_text(
         f"标题：{topic_title}\n合规声明（{REGULATION_TITLE}）：{disclosure.caption_notice}\n",
         encoding="utf-8",
@@ -101,15 +100,20 @@ def _write_valid_publish_package(
             status="ok",
         ),
     ]
-    compliance = ComplianceReport(passed=True, violations=[], disclosure=disclosure)
+    compliance = ComplianceReport(
+        passed=True,
+        ruleset_version="1.0.0",
+        violations=[],
+        disclosure=disclosure,
+    )
     qc = QCReport(
         passed=True,
         checks=[
             QCCheckItem(
                 dimension="duration",
                 passed=True,
-                measured=45.0,
-                threshold="15.0..180.0",
+                measured_value=45.0,
+                threshold_desc="15.0..180.0",
             )
         ],
     )
