@@ -43,6 +43,7 @@ class CSBuildPublishPackage:
 
     CATEGORY = "CourseShorts/08_Output"
     FUNCTION = "execute"
+    OUTPUT_NODE = True
     RETURN_TYPES = ("STRING", "STRING")
     RETURN_NAMES = ("package_dir", "meta_json_path")
 

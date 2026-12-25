@@ -107,6 +107,7 @@ class ResilientHttpClient:
         transport: httpx.BaseTransport | None = None,
         sleep_fn: Callable[[float], None] | None = None,
         default_headers: Mapping[str, str] | None = None,
+        trust_env: bool = True,
     ) -> None:
         self._service = service
         self._stage = stage
@@ -114,13 +115,20 @@ class ResilientHttpClient:
         self._rate_limiter = rate_limiter
         self._sleep_fn = sleep_fn or time.sleep
         self._timeout_sec = timeout_sec
+        self._trust_env = trust_env
         self._semaphore = threading.BoundedSemaphore(max(1, max_concurrency))
         self._default_headers = dict(default_headers or {})
         self._client = httpx.Client(
             base_url=base_url,
             timeout=httpx.Timeout(timeout_sec, connect=connect_timeout_sec),
             transport=transport,
+            trust_env=trust_env,
         )
+
+    @property
+    def trust_env(self) -> bool:
+        """Whether environment proxy settings are honored by the underlying httpx client."""
+        return self._trust_env
 
     def close(self) -> None:
         """Close underlying HTTP connection pool."""

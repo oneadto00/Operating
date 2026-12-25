@@ -436,3 +436,8 @@ def test_nodes_raise_explicit_operating_errors_without_silent_fallbacks(tmp_path
         )
     assert exc_qc.value.code == ErrorCode.E5001_QC_DURATION_FAIL
     assert exc_qc.value.stage == PipelineStage.QC_CHECK
+
+
+def test_publish_package_node_declares_comfyui_output_node() -> None:
+    """Terminal publish node must declare OUTPUT_NODE=True so ComfyUI /prompt executes it."""
+    assert getattr(CSBuildPublishPackage, "OUTPUT_NODE", False) is True

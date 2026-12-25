@@ -269,3 +269,25 @@ def test_comfyui_redacts_secrets_in_execution_error() -> None:
 
     assert secret_val not in str(exc_info.value)
     assert secret_val not in json.dumps(exc_info.value.details)
+
+
+def test_comfyui_client_bypasses_env_proxy_for_loopback_urls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Loopback ComfyUI URLs default to trust_env=False so local HTTP proxies cannot hijack them."""
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:7897")
+    monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:7897")
+
+    for loopback_url in (
+        "http://127.0.0.1:8188",
+        "http://localhost:8188",
+        "http://[::1]:8188",
+    ):
+        with ComfyUIClient(base_url=loopback_url) as local_client:
+            assert local_client.trust_env is False
+
+    with ComfyUIClient(base_url="https://comfyui.example.com") as remote_client:
+        assert remote_client.trust_env is True
+
+    with ComfyUIClient(base_url="http://127.0.0.1:8188", trust_env=True) as explicit_client:
+        assert explicit_client.trust_env is True

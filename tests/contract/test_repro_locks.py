@@ -123,8 +123,13 @@ def test_dockerfile_compose_and_dockerignore_enforce_reproducibility_and_secret_
     assert ":latest" not in compose_text.lower()
     assert COPY_ENV_RE.search(dockerfile_text) is None
     assert "uv sync --frozen" in dockerfile_text
+    assert "requirements.txt" in dockerfile_text
     assert "fonts-noto-cjk" in dockerfile_text
     assert "ffmpeg" in dockerfile_text
+    assert "libgl1" in dockerfile_text
+    assert "COMFYUI_EXTRA_ARGS" in dockerfile_text
+    assert "--cpu" in dockerfile_text
+    assert "/app/outputs" in dockerfile_text and "${COMFYUI_DIR}/outputs" in dockerfile_text
     assert str(lock["base_image"]) in dockerfile_text
     assert "comfyui_course_shorts" in dockerfile_text
 

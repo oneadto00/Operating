@@ -8,6 +8,8 @@ services:
       - "8188:8188"
     env_file:
       - ../.env
+    environment:
+      COMFYUI_EXTRA_ARGS: "${COMFYUI_EXTRA_ARGS:---cpu}"
     volumes:
       - ../outputs:/app/outputs
       - ../workflows:/app/workflows:ro

@@ -6,6 +6,7 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -49,6 +50,12 @@ _NODE_ID_TO_STAGE: dict[str, PipelineStage] = {
 _STAGE_VALUES: set[str] = {stage.value for stage in PipelineStage}
 _STAGE_PATTERN = re.compile(r"\[(\d{2}_[a-z_]+)\]")
 _ERROR_CODE_PATTERN = re.compile(r"\b(E[1-8]\d{3}_[A-Z0-9_]+)\b")
+_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _is_loopback_url(url: str) -> bool:
+    host = (urlparse(url).hostname or "").strip().lower()
+    return host in _LOOPBACK_HOSTS
 
 
 def resolve_node_stage(
@@ -122,6 +129,7 @@ class ComfyUIClient:
         transport: httpx.BaseTransport | None = None,
         sleep_fn: Callable[[float], None] | None = None,
         clock_fn: Callable[[], float] | None = None,
+        trust_env: bool | None = None,
     ) -> None:
         if settings is not None:
             register_secrets(settings.all_secret_values())
@@ -132,6 +140,9 @@ class ComfyUIClient:
             else (settings.comfyui_base_url if settings is not None else "http://127.0.0.1:8188")
         )
         self._base_url = resolved_url.rstrip("/")
+        resolved_trust_env = (
+            trust_env if trust_env is not None else (not _is_loopback_url(self._base_url))
+        )
         self._poll_timeout_sec = (
             poll_timeout_sec
             if poll_timeout_sec is not None
@@ -155,12 +166,18 @@ class ComfyUIClient:
             transport=transport,
             sleep_fn=self._sleep_fn,
             default_headers={"Content-Type": "application/json"},
+            trust_env=resolved_trust_env,
         )
 
     @property
     def base_url(self) -> str:
         """Configured ComfyUI HTTP API base URL."""
         return self._base_url
+
+    @property
+    def trust_env(self) -> bool:
+        """Whether environment proxy variables are honored for this ComfyUI endpoint."""
+        return self._http.trust_env
 
     def close(self) -> None:
         """Close underlying HTTP connection pool."""

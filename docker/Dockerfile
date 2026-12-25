@@ -6,6 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_VERSION=0.13.9 \
     COMFYUI_DIR=/opt/comfyui \
+    COMFYUI_EXTRA_ARGS="--cpu" \
     PATH="/app/.venv/bin:${PATH}" \
     PYTHONPATH="/app/src"
 
@@ -16,6 +17,8 @@ RUN apt-get update \
         ffmpeg \
         fonts-noto-cjk \
         git \
+        libgl1 \
+        libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir "uv==${UV_VERSION}"
 
@@ -30,7 +33,8 @@ COPY docker/comfyui.lock.json docker/models.lock.json ./docker/
 
 RUN uv sync --frozen --no-dev
 
-# Clone and checkout exact 40-char pinned commits for ComfyUI and declared custom nodes.
+# Clone and checkout exact 40-char pinned commits for ComfyUI and declared custom nodes,
+# then install ComfyUI and custom-node runtime dependencies into the project venv.
 RUN python3 -c "\
 import json, pathlib, subprocess; \
 lock = json.loads(pathlib.Path('/app/docker/comfyui.lock.json').read_text(encoding='utf-8')); \
@@ -46,13 +50,26 @@ nodes_dir.mkdir(parents=True, exist_ok=True); \
     ) \
     for n in lock['custom_nodes'] \
 ]" \
+    && uv pip install --python /app/.venv/bin/python --no-cache \
+        --index-url https://download.pytorch.org/whl/cpu \
+        torch torchvision torchaudio \
+    && uv pip install --python /app/.venv/bin/python --no-cache \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+        --index-strategy unsafe-best-match \
+        -r "${COMFYUI_DIR}/requirements.txt" \
+    && for req in "${COMFYUI_DIR}"/custom_nodes/*/requirements.txt; do \
+        if [ -f "$req" ]; then \
+            uv pip install --python /app/.venv/bin/python --no-cache -r "$req"; \
+        fi; \
+    done \
     && ln -s /app/src/comfyui_course_shorts "${COMFYUI_DIR}/custom_nodes/comfyui_course_shorts" \
-    && mkdir -p /app/outputs
+    && mkdir -p /app/outputs \
+    && ln -s /app/outputs "${COMFYUI_DIR}/outputs"
 
 EXPOSE 8188
 
-HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=10s --start-period=45s --retries=3 \
     CMD curl -sf http://127.0.0.1:8188/system_stats || exit 1
 
 WORKDIR /opt/comfyui
-CMD ["python3", "main.py", "--listen", "0.0.0.0", "--port", "8188"]
+CMD ["sh", "-c", "exec python3 main.py --listen 0.0.0.0 --port 8188 ${COMFYUI_EXTRA_ARGS}"]
