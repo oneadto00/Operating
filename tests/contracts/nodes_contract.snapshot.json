@@ -1,0 +1,187 @@
+{
+  "contract_version": "1.0.0",
+  "nodes": {
+    "CSLoadApprovedTopic": {
+      "category": "CourseShorts/01_Input",
+      "function": "execute",
+      "has_is_changed": false,
+      "input_types": {
+        "required": {
+          "topic_json": ["STRING", {"multiline": true}],
+          "task_id": ["STRING", {"default": "task-001"}],
+          "batch_id": ["STRING", {"default": "batch-001"}],
+          "output_root": ["STRING", {"default": "outputs"}]
+        }
+      },
+      "return_types": ["CS_TOPIC", "CS_META_CTX"],
+      "return_names": ["topic", "meta_ctx"]
+    },
+    "CSArkScriptGen": {
+      "category": "CourseShorts/02_Script",
+      "function": "execute",
+      "has_is_changed": true,
+      "input_types": {
+        "required": {
+          "topic": ["CS_TOPIC"],
+          "meta_ctx": ["CS_META_CTX"],
+          "model_id": ["STRING", {"default": "doubao-pro-32k-241215"}],
+          "prompt_version": ["STRING", {"default": "1.0.0"}],
+          "seed": ["INT", {"default": 42, "min": 0, "max": 2147483647}],
+          "temperature": ["FLOAT", {"default": 0.2, "min": 0.0, "max": 1.0}]
+        }
+      },
+      "return_types": ["CS_SCRIPT", "CS_META_CTX"],
+      "return_names": ["script", "meta_ctx"]
+    },
+    "CSComplianceGate": {
+      "category": "CourseShorts/03_Compliance",
+      "function": "execute",
+      "has_is_changed": false,
+      "input_types": {
+        "required": {
+          "topic": ["CS_TOPIC"],
+          "script": ["CS_SCRIPT"],
+          "meta_ctx": ["CS_META_CTX"],
+          "ruleset_path": ["STRING", {"default": "prompts/compliance/v1.0.0.json"}]
+        }
+      },
+      "return_types": ["CS_SCRIPT", "CS_COMPLIANCE", "CS_META_CTX"],
+      "return_names": ["script", "compliance_report", "meta_ctx"]
+    },
+    "CSDoubaoTTS": {
+      "category": "CourseShorts/04_Audio",
+      "function": "execute",
+      "has_is_changed": true,
+      "input_types": {
+        "required": {
+          "script": ["CS_SCRIPT"],
+          "meta_ctx": ["CS_META_CTX"],
+          "model_id": ["STRING", {"default": "doubao-tts-v1-202501"}],
+          "voice_id": ["STRING", {"default": "zh_female_teaching_v1"}],
+          "seed": ["INT", {"default": 42, "min": 0, "max": 2147483647}],
+          "speed": ["FLOAT", {"default": 1.0, "min": 0.5, "max": 2.0}]
+        }
+      },
+      "return_types": ["STRING", "CS_SUBTITLE_SEGMENTS", "CS_META_CTX"],
+      "return_names": ["audio_path", "subtitle_segments", "meta_ctx"]
+    },
+    "CSArkSeedream": {
+      "category": "CourseShorts/05_Visual",
+      "function": "execute",
+      "has_is_changed": true,
+      "input_types": {
+        "required": {
+          "script": ["CS_SCRIPT"],
+          "meta_ctx": ["CS_META_CTX"],
+          "model_id": ["STRING", {"default": "doubao-seedream-3-0-t2i-250415"}],
+          "seed": ["INT", {"default": 42, "min": 0, "max": 2147483647}],
+          "width": ["INT", {"default": 1080, "min": 256, "max": 2048}],
+          "height": ["INT", {"default": 1920, "min": 256, "max": 2048}]
+        }
+      },
+      "return_types": ["STRING", "CS_META_CTX"],
+      "return_names": ["image_path", "meta_ctx"]
+    },
+    "CSArkSeedance": {
+      "category": "CourseShorts/05_Visual",
+      "function": "execute",
+      "has_is_changed": true,
+      "input_types": {
+        "required": {
+          "script": ["CS_SCRIPT"],
+          "reference_image_path": ["STRING"],
+          "meta_ctx": ["CS_META_CTX"],
+          "model_id": ["STRING", {"default": "doubao-seedance-1-0-pro-250528"}],
+          "seed": ["INT", {"default": 42, "min": 0, "max": 2147483647}],
+          "duration_sec": ["INT", {"default": 5, "min": 3, "max": 10}]
+        }
+      },
+      "return_types": ["STRING", "CS_META_CTX"],
+      "return_names": ["video_clip_path", "meta_ctx"]
+    },
+    "CSVolcVisualProcess": {
+      "category": "CourseShorts/05_Visual",
+      "function": "execute",
+      "has_is_changed": true,
+      "input_types": {
+        "required": {
+          "image_path": ["STRING"],
+          "meta_ctx": ["CS_META_CTX"],
+          "model_id": ["STRING", {"default": "volc-visual-enhance-v1-202501"}],
+          "operation": [["enhance", "safety_check"]],
+          "seed": ["INT", {"default": 42, "min": 0, "max": 2147483647}]
+        }
+      },
+      "return_types": ["STRING", "CS_META_CTX"],
+      "return_names": ["processed_image_path", "meta_ctx"]
+    },
+    "CSSubtitleGenerate": {
+      "category": "CourseShorts/06_Assembly",
+      "function": "execute",
+      "has_is_changed": false,
+      "input_types": {
+        "required": {
+          "subtitle_segments": ["CS_SUBTITLE_SEGMENTS"],
+          "compliance_report": ["CS_COMPLIANCE"],
+          "meta_ctx": ["CS_META_CTX"]
+        }
+      },
+      "return_types": ["STRING", "CS_META_CTX"],
+      "return_names": ["ass_path", "meta_ctx"]
+    },
+    "CSFFmpegAssemble": {
+      "category": "CourseShorts/06_Assembly",
+      "function": "execute",
+      "has_is_changed": false,
+      "input_types": {
+        "required": {
+          "video_clip_path": ["STRING"],
+          "audio_path": ["STRING"],
+          "ass_path": ["STRING"],
+          "meta_ctx": ["CS_META_CTX"],
+          "width": ["INT", {"default": 1080, "min": 256, "max": 2048}],
+          "height": ["INT", {"default": 1920, "min": 256, "max": 2048}],
+          "fps": ["INT", {"default": 30, "min": 15, "max": 60}]
+        },
+        "optional": {
+          "bgm_audio_path": ["STRING", {"default": ""}]
+        }
+      },
+      "return_types": ["STRING", "STRING", "CS_META_CTX"],
+      "return_names": ["video_path", "cover_path", "meta_ctx"]
+    },
+    "CSQualityCheck": {
+      "category": "CourseShorts/07_QC",
+      "function": "execute",
+      "has_is_changed": false,
+      "input_types": {
+        "required": {
+          "video_path": ["STRING"],
+          "meta_ctx": ["CS_META_CTX"],
+          "fail_on_qc_error": ["BOOLEAN", {"default": true}]
+        }
+      },
+      "return_types": ["CS_QC_REPORT", "CS_META_CTX"],
+      "return_names": ["qc_report", "meta_ctx"]
+    },
+    "CSBuildPublishPackage": {
+      "category": "CourseShorts/08_Output",
+      "function": "execute",
+      "has_is_changed": false,
+      "input_types": {
+        "required": {
+          "topic": ["CS_TOPIC"],
+          "script": ["CS_SCRIPT"],
+          "compliance_report": ["CS_COMPLIANCE"],
+          "qc_report": ["CS_QC_REPORT"],
+          "video_path": ["STRING"],
+          "cover_path": ["STRING"],
+          "ass_path": ["STRING"],
+          "meta_ctx": ["CS_META_CTX"]
+        }
+      },
+      "return_types": ["STRING", "STRING"],
+      "return_names": ["package_dir", "meta_json_path"]
+    }
+  }
+}
