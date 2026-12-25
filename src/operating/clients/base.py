@@ -146,8 +146,11 @@ class ResilientHttpClient:
         path: str,
         *,
         json_body: Mapping[str, Any] | None = None,
+        content: bytes | None = None,
         params: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
+        include_default_headers: bool = True,
+        accepted_statuses: frozenset[int] = frozenset(),
         model_id: str | None = None,
         seed: int | None = None,
         stage: PipelineStage | None = None,
@@ -155,7 +158,7 @@ class ResilientHttpClient:
     ) -> tuple[httpx.Response, ClientTelemetry]:
         """Send an HTTP request with concurrency cap, rate limit, retries, and redaction."""
         active_stage = stage or self._stage
-        merged_headers = dict(self._default_headers)
+        merged_headers = dict(self._default_headers) if include_default_headers else {}
         if headers:
             merged_headers.update(headers)
 
@@ -174,6 +177,7 @@ class ResilientHttpClient:
                         method=method,
                         url=path,
                         json=dict(json_body) if json_body is not None else None,
+                        content=content,
                         params=dict(params) if params is not None else None,
                         headers=merged_headers,
                         timeout=effective_timeout,
@@ -257,7 +261,7 @@ class ResilientHttpClient:
                 ) from exc
 
             status = response.status_code
-            if 200 <= status < 300:
+            if (200 <= status < 300) or (status in accepted_statuses):
                 duration_ms = max(0, int((time.monotonic() - started) * 1000))
                 telemetry = ClientTelemetry(
                     stage=active_stage,
@@ -378,8 +382,11 @@ class ResilientHttpClient:
         path: str,
         *,
         json_body: Mapping[str, Any] | None = None,
+        content: bytes | None = None,
         params: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
+        include_default_headers: bool = True,
+        accepted_statuses: frozenset[int] = frozenset(),
         model_id: str | None = None,
         seed: int | None = None,
         stage: PipelineStage | None = None,
@@ -391,8 +398,11 @@ class ResilientHttpClient:
             method,
             path,
             json_body=json_body,
+            content=content,
             params=params,
             headers=headers,
+            include_default_headers=include_default_headers,
+            accepted_statuses=accepted_statuses,
             model_id=model_id,
             seed=seed,
             stage=active_stage,

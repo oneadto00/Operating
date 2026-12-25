@@ -97,13 +97,18 @@ def test_redactor_masks_registered_secrets_and_common_token_patterns(
     synthetic_sk = "sk-" + "dummy" + "0123456789abcdefghij"
     synthetic_aws = "AKIA" + "0123456789ABCDEF"
     synthetic_bearer = "Bearer " + "DUMMY_BEARER_TOKEN_987654"
+    synthetic_doubao_bearer = "Bearer;" + "DUMMY_DOUBAO_BEARER_987654"
 
-    raw = f"key={secret_val} sk={synthetic_sk} aws={synthetic_aws} auth={synthetic_bearer}"
+    raw = (
+        f"key={secret_val} sk={synthetic_sk} aws={synthetic_aws} "
+        f"auth={synthetic_bearer} tts={synthetic_doubao_bearer}"
+    )
     redacted = redact_text(raw)
     assert secret_val not in redacted
     assert synthetic_sk not in redacted
     assert synthetic_aws not in redacted
     assert "DUMMY_BEARER_TOKEN_987654" not in redacted
+    assert "DUMMY_DOUBAO_BEARER_987654" not in redacted
     assert REDACTED_PLACEHOLDER in redacted
 
 

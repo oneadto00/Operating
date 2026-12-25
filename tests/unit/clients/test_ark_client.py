@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import httpx
 import pytest
@@ -76,7 +77,8 @@ def test_ark_generate_script_image_and_video_offline() -> None:
     assert vid_res.telemetry.stage == PipelineStage.VISUAL_GEN
 
     # Verify explicit pinned model_id and seed in every outbound JSON request.
-    assert len(recorded) == 3
+    # 1 chat + 1 image + 1 video POST + 1 signed TOS video GET = 4 requests.
+    assert len(recorded) == 4
     script_body = json.loads(recorded[0].content.decode("utf-8"))
     image_body = json.loads(recorded[1].content.decode("utf-8"))
     video_body = json.loads(recorded[2].content.decode("utf-8"))
@@ -86,15 +88,23 @@ def test_ark_generate_script_image_and_video_offline() -> None:
     assert image_body["seed"] == 108
     assert video_body["model"] == "doubao-seedance-1-0-pro-250528"
     assert video_body["seed"] == 204
-    assert "reference_image_b64" in video_body
+    assert isinstance(video_body["content"], list)
+    assert video_body["content"][0] == {"type": "text", "text": "平滑推进展示代码高亮流程"}
+    assert video_body["content"][1]["type"] == "image_url"
+    assert video_body["content"][1]["role"] == "first_frame"
+    assert video_body["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert recorded[3].url.host == "tos.mock.local"
+    assert "authorization" not in {k.lower() for k in recorded[3].headers}
 
 
 def test_ark_generate_video_supports_async_task_polling() -> None:
     recorded: list[httpx.Request] = []
+    slept: list[float] = []
     client = ArkClient(
         build_dummy_settings(),
         transport=create_ark_mock_transport(recorded_requests=recorded, async_video_poll=True),
-        sleep_fn=lambda _: None,
+        sleep_fn=slept.append,
+        poll_interval_sec=1.5,
     )
     vid_res = client.generate_video(
         prompt="教学动画",
@@ -103,7 +113,17 @@ def test_ark_generate_video_supports_async_task_polling() -> None:
         duration_sec=5,
     )
     assert vid_res.video_bytes == TINY_MP4_BYTES
-    assert len(recorded) == 3  # 1 POST + 2 GET polls
+    assert len(recorded) == 4  # 1 POST + 2 GET polls + 1 TOS GET download
+    assert slept == [1.5, 1.5]
+
+
+def test_ark_client_defaults_poll_sleep_to_time_sleep() -> None:
+    client = ArkClient(
+        build_dummy_settings(),
+        transport=create_ark_mock_transport(),
+    )
+    assert client._sleep_fn is time.sleep
+    client.close()
 
 
 @pytest.mark.parametrize("floating_model", ["seedream-latest", "latest", "default", "auto", ""])

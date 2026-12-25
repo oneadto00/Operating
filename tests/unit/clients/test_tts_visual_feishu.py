@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime
 
@@ -52,8 +53,30 @@ def test_doubao_tts_synthesize_returns_audio_segments_and_usage() -> None:
     assert result.telemetry.stage == PipelineStage.TTS_AUDIO
     assert len(recorded) == 1
     body = json.loads(recorded[0].content.decode("utf-8"))
-    assert body["request"]["seed"] == 42
-    assert body["request"]["model_id"] == "doubao-tts-v1-202501"
+    assert body["app"]["appid"] == "DUMMY_DOUBAO_APP_001"
+    assert body["app"]["token"] == "DUMMY_DOUBAO_TOKEN_OFFLINE_001"
+    assert body["user"]["uid"]
+    assert body["request"]["reqid"]
+    assert body["request"]["operation"] == "query"
+    assert body["request"]["with_frontend"] == 1
+    assert body["request"]["frontend_type"] == "unitTson"
+
+
+def test_doubao_tts_rejects_non_3000_business_code() -> None:
+    client = DoubaoTTSClient(
+        build_dummy_settings(),
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json={"code": 3001, "message": "invalid parameter"})
+        ),
+    )
+    with pytest.raises(OperatingError) as exc_info:
+        client.synthesize(
+            text="hello",
+            voice_id="zh_female_teaching_v1",
+            model_id="doubao-tts-v1-202501",
+            seed=1,
+        )
+    assert exc_info.value.code == ErrorCode.E3004_EXTERNAL_API_ERROR
 
 
 def test_doubao_tts_rejects_unpinned_model_and_missing_env() -> None:
@@ -99,6 +122,20 @@ def test_volc_visual_process_returns_bytes_and_validates_model() -> None:
     assert result.seed == 77
     assert result.telemetry.stage == PipelineStage.VISUAL_GEN
     assert len(recorded) == 1
+    req = recorded[0]
+    assert req.url.params["Action"] == "CVProcess"
+    assert req.url.params["Version"] == "2022-08-31"
+    assert req.headers["x-content-sha256"] == hashlib.sha256(req.content).hexdigest()
+    assert req.headers["x-date"].endswith("Z") and "T" in req.headers["x-date"]
+    auth_header = req.headers["authorization"]
+    assert auth_header.startswith("HMAC-SHA256 Credential=DUMMY_VOLC_AK_OFFLINE_001/")
+    assert "/cn-north-1/cv/request, SignedHeaders=content-type;host;x-content-sha256;x-date," in (
+        auth_header
+    )
+    assert "Signature=" in auth_header
+    body = json.loads(req.content.decode("utf-8"))
+    assert body["req_key"]
+    assert isinstance(body["binary_data_base64"], list) and body["binary_data_base64"]
 
     with pytest.raises(OperatingError) as exc_info:
         client.process_visual(

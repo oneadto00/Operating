@@ -35,7 +35,10 @@ _TOKEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), REDACTED_PLACEHOLDER),
     (re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b"), REDACTED_PLACEHOLDER),
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b"), REDACTED_PLACEHOLDER),
-    (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}"), rf"\1{REDACTED_PLACEHOLDER}"),
+    (
+        re.compile(r"(?i)\b(Bearer(?:\s+|;\s*))[A-Za-z0-9._~+/=-]{8,}"),
+        rf"\1{REDACTED_PLACEHOLDER}",
+    ),
 )
 
 

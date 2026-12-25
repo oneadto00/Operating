@@ -204,6 +204,38 @@ def test_comfyui_submit_prompt_node_errors_raises_e6004() -> None:
     assert exc_info.value.stage == PipelineStage.VISUAL_GEN
 
 
+def test_comfyui_submit_prompt_http_400_node_errors_raises_e6004() -> None:
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/prompt":
+            return httpx.Response(
+                400,
+                json={
+                    "error": {"type": "prompt_outputs_failed_validation", "message": "Invalid"},
+                    "node_errors": {
+                        "5": {
+                            "class_type": "CSArkSeedream",
+                            "errors": [{"message": "Missing required input"}],
+                        }
+                    },
+                },
+            )
+        return httpx.Response(404, json={})
+
+    with (
+        ComfyUIClient(
+            build_dummy_settings(),
+            transport=httpx.MockTransport(_handler),
+            retry_policy=RetryPolicy(max_retries=0, base_delay_sec=0.0),
+            sleep_fn=lambda _: None,
+        ) as client,
+        pytest.raises(OperatingError) as exc_info,
+    ):
+        client.submit_prompt({"5": {"class_type": "CSArkSeedream", "inputs": {}}})
+
+    assert exc_info.value.code == ErrorCode.E6004_NODE_EXEC_FAILED
+    assert exc_info.value.stage == PipelineStage.VISUAL_GEN
+
+
 def test_comfyui_poll_timeout_raises_e6005() -> None:
     now_holder = {"t": 0.0}
 

@@ -195,12 +195,14 @@ class ComfyUIClient:
         path: str,
         *,
         json_body: Mapping[str, Any] | None = None,
+        accepted_statuses: frozenset[int] = frozenset(),
     ) -> dict[str, Any]:
         try:
             payload, _ = self._http.request_json(
                 method,
                 path,
                 json_body=json_body,
+                accepted_statuses=accepted_statuses,
                 stage=PipelineStage.TOPIC_LOAD,
             )
             return payload
@@ -254,6 +256,7 @@ class ComfyUIClient:
                 "prompt": dict(workflow),
                 "client_id": client_id or "operating-batch",
             },
+            accepted_statuses=frozenset({400}),
         )
         node_errors = payload.get("node_errors")
         if isinstance(node_errors, Mapping) and node_errors:
@@ -281,6 +284,21 @@ class ComfyUIClient:
                         "node_errors": dict(node_errors),
                     }
                 ),
+            )
+
+        prompt_error = payload.get("error")
+        if prompt_error:
+            err_msg = (
+                str(prompt_error.get("message", prompt_error))
+                if isinstance(prompt_error, Mapping)
+                else str(prompt_error)
+            )
+            raise OperatingError(
+                code=ErrorCode.E6004_NODE_EXEC_FAILED,
+                stage=PipelineStage.TOPIC_LOAD,
+                message=f"ComfyUI rejected prompt: {redact_text(err_msg)}",
+                retryable=False,
+                details=redact_mapping({"error": prompt_error}),
             )
 
         prompt_id = payload.get("prompt_id")

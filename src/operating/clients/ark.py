@@ -5,8 +5,9 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import time
 from collections.abc import Callable
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -103,7 +104,7 @@ class ArkClient:
     ) -> None:
         register_secrets(settings.all_secret_values())
         api_key = settings.require_secret("ARK_API_KEY", stage=PipelineStage.SCRIPT_GEN)
-        self._sleep_fn = sleep_fn
+        self._sleep_fn = sleep_fn or time.sleep
         self._poll_interval_sec = poll_interval_sec
         self._max_poll_attempts = max(1, max_poll_attempts)
         self._http = ResilientHttpClient(
@@ -302,16 +303,29 @@ class ArkClient:
         duration_sec: int = 5,
         reference_image_bytes: bytes | None = None,
     ) -> ArkVideoResult:
-        """Generate a video clip using a pinned Ark Seedance model (sync or polled task)."""
+        """Generate a video clip using official Volcengine Ark Seedance async task API."""
         pinned_model = validate_pinned_model_id(model_id, stage=PipelineStage.VISUAL_GEN)
-        body: dict[str, object] = {
+        content_items: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+        if reference_image_bytes is not None:
+            mime = (
+                "image/jpeg" if reference_image_bytes.startswith(b"\xff\xd8\xff") else "image/png"
+            )
+            encoded_ref = base64.b64encode(reference_image_bytes).decode("ascii")
+            content_items.append(
+                {
+                    "type": "image_url",
+                    "role": "first_frame",
+                    "image_url": {"url": f"data:{mime};base64,{encoded_ref}"},
+                }
+            )
+
+        body: dict[str, Any] = {
             "model": pinned_model,
-            "prompt": prompt,
+            "content": content_items,
             "seed": seed,
             "duration": duration_sec,
+            "ratio": "9:16",
         }
-        if reference_image_bytes is not None:
-            body["reference_image_b64"] = base64.b64encode(reference_image_bytes).decode("ascii")
 
         payload, telemetry = self._http.request_json(
             "POST",
@@ -327,7 +341,8 @@ class ArkClient:
         total_duration_ms = telemetry.duration_ms
         total_retries = telemetry.retries
 
-        if status in {"queued", "running", "pending"}:
+        # Official Ark create-task response may return only {"id": "..."} or queued/running.
+        if status in {"", "queued", "running", "pending"}:
             task_id = payload.get("id")
             if not isinstance(task_id, str) or not task_id.strip():
                 raise OperatingError(
@@ -337,8 +352,7 @@ class ArkClient:
                     retryable=False,
                 )
             for _ in range(self._max_poll_attempts):
-                if self._sleep_fn is not None:
-                    self._sleep_fn(self._poll_interval_sec)
+                self._sleep_fn(self._poll_interval_sec)
                 poll_payload, poll_tel = self._http.request_json(
                     "GET",
                     f"/contents/generations/tasks/{task_id}",
@@ -378,13 +392,38 @@ class ArkClient:
                 retryable=False,
             )
 
-        raw_b64 = payload.get("video_b64")
-        video_bytes = _decode_base64_bytes(
-            raw_b64 if isinstance(raw_b64, str) else "",
-            stage=PipelineStage.VISUAL_GEN,
-            label="video_b64",
-        )
-        actual_duration = float(payload.get("duration_sec", duration_sec))
+        content_obj = payload.get("content")
+        video_url = content_obj.get("video_url") if isinstance(content_obj, dict) else None
+        if isinstance(video_url, str) and video_url.strip():
+            # Download presigned TOS video URL WITHOUT forwarding Ark auth headers.
+            dl_resp, dl_tel = self._http.request(
+                "GET",
+                video_url.strip(),
+                include_default_headers=False,
+                model_id=pinned_model,
+                seed=seed,
+                stage=PipelineStage.VISUAL_GEN,
+                timeout_sec=60.0,
+            )
+            total_duration_ms += dl_tel.duration_ms
+            total_retries += dl_tel.retries
+            video_bytes = dl_resp.content
+            if not video_bytes:
+                raise OperatingError(
+                    code=ErrorCode.E3004_EXTERNAL_API_ERROR,
+                    stage=PipelineStage.VISUAL_GEN,
+                    message="Ark Seedance video_url returned empty video bytes",
+                    retryable=False,
+                )
+        else:
+            raw_b64 = payload.get("video_b64")
+            video_bytes = _decode_base64_bytes(
+                raw_b64 if isinstance(raw_b64, str) else "",
+                stage=PipelineStage.VISUAL_GEN,
+                label="content.video_url",
+            )
+
+        actual_duration = float(payload.get("duration", payload.get("duration_sec", duration_sec)))
         updated_telemetry = telemetry.model_copy(
             update={
                 "duration_ms": total_duration_ms,

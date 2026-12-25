@@ -250,34 +250,54 @@ def create_ark_mock_transport(
 
         if path.endswith("/contents/generations/tasks") and request.method == "POST":
             body = json.loads(request.content.decode("utf-8"))
+            assert isinstance(body.get("content"), list) and body["content"]
             duration = float(body.get("duration", 5))
             if async_video_poll:
                 return httpx.Response(
                     200,
-                    json={"id": "vid-task-001", "status": "running", "duration_sec": duration},
+                    json={"id": "cgt-offline-001", "status": "running", "duration": duration},
                 )
             return httpx.Response(
                 200,
                 json={
-                    "id": "vid-task-001",
+                    "id": "cgt-offline-001",
                     "status": "succeeded",
-                    "duration_sec": duration,
-                    "video_b64": base64.b64encode(TINY_MP4_BYTES).decode("ascii"),
+                    "duration": duration,
+                    "content": {
+                        "video_url": (
+                            "https://tos.mock.local/seedance/cgt-offline-001.mp4"
+                            "?X-Tos-Signature=offline"
+                        )
+                    },
                 },
             )
 
         if "/contents/generations/tasks/" in path and request.method == "GET":
             poll_counter["count"] += 1
             if poll_counter["count"] < 2:
-                return httpx.Response(200, json={"id": "vid-task-001", "status": "running"})
+                return httpx.Response(200, json={"id": "cgt-offline-001", "status": "running"})
             return httpx.Response(
                 200,
                 json={
-                    "id": "vid-task-001",
+                    "id": "cgt-offline-001",
                     "status": "succeeded",
-                    "duration_sec": 5.0,
-                    "video_b64": base64.b64encode(TINY_MP4_BYTES).decode("ascii"),
+                    "duration": 5.0,
+                    "content": {
+                        "video_url": (
+                            "https://tos.mock.local/seedance/cgt-offline-001.mp4"
+                            "?X-Tos-Signature=offline"
+                        )
+                    },
                 },
+            )
+
+        if request.url.host == "tos.mock.local" and request.method == "GET":
+            # Signed TOS download URLs must never receive Ark auth headers.
+            assert "authorization" not in {k.lower() for k in request.headers}
+            return httpx.Response(
+                200,
+                content=TINY_MP4_BYTES,
+                headers={"Content-Type": "video/mp4"},
             )
 
         return httpx.Response(404, json={"error": f"Unknown Ark path: {path}"})
@@ -290,7 +310,7 @@ def create_doubao_tts_mock_transport(
     recorded_requests: list[httpx.Request] | None = None,
     custom_handler: Callable[[httpx.Request], httpx.Response] | None = None,
 ) -> httpx.MockTransport:
-    """Create a deterministic httpx.MockTransport for Doubao TTS synthesis."""
+    """Create a deterministic httpx.MockTransport matching Doubao OpenSpeech TTS v1."""
 
     def _handler(request: httpx.Request) -> httpx.Response:
         if recorded_requests is not None:
@@ -298,34 +318,39 @@ def create_doubao_tts_mock_transport(
         if custom_handler is not None:
             return custom_handler(request)
 
+        body = json.loads(request.content.decode("utf-8"))
+        req_obj = body.get("request", {})
+        frontend_payload = {
+            "words": [
+                {
+                    "text": "列表推导式可在 1 行内完成遍历与条件过滤，",
+                    "start_time": 0.0,
+                    "end_time": 10.0,
+                },
+                {"text": "让代码结构清晰直观。", "start_time": 10.0, "end_time": 15.0},
+                {
+                    "text": "先写表达式，再写 for 遍历，最后补充 if 条件过滤即可完成筛选。",
+                    "start_time": 15.0,
+                    "end_time": 30.0,
+                },
+                {
+                    "text": "嵌套超过 2 层时请改写为常规 for 循环以保证可读性。",
+                    "start_time": 30.0,
+                    "end_time": 45.0,
+                },
+            ]
+        }
         return httpx.Response(
             200,
             json={
+                "reqid": str(req_obj.get("reqid", "req-offline-001")),
                 "code": 3000,
                 "message": "Success",
-                "audio_b64": base64.b64encode(TINY_WAV_BYTES).decode("ascii"),
-                "audio_format": "wav",
-                "duration_sec": 45.0,
-                "segments": [
-                    {
-                        "index": 1,
-                        "start_sec": 0.0,
-                        "end_sec": 15.0,
-                        "text": "列表推导式可在 1 行内完成遍历与条件过滤，让代码结构清晰直观。",
-                    },
-                    {
-                        "index": 2,
-                        "start_sec": 15.0,
-                        "end_sec": 30.0,
-                        "text": "先写表达式，再写 for 遍历，最后补充 if 条件过滤即可完成筛选。",
-                    },
-                    {
-                        "index": 3,
-                        "start_sec": 30.0,
-                        "end_sec": 45.0,
-                        "text": "嵌套超过 2 层时请改写为常规 for 循环以保证可读性。",
-                    },
-                ],
+                "data": base64.b64encode(TINY_WAV_BYTES).decode("ascii"),
+                "addition": {
+                    "duration": "45000",
+                    "frontend": json.dumps(frontend_payload, ensure_ascii=False),
+                },
             },
         )
 
@@ -337,7 +362,7 @@ def create_volc_visual_mock_transport(
     recorded_requests: list[httpx.Request] | None = None,
     custom_handler: Callable[[httpx.Request], httpx.Response] | None = None,
 ) -> httpx.MockTransport:
-    """Create a deterministic httpx.MockTransport for Volcengine Visual Intelligence."""
+    """Create a deterministic httpx.MockTransport matching Volcengine CVProcess V4 API."""
 
     def _handler(request: httpx.Request) -> httpx.Response:
         if recorded_requests is not None:
@@ -345,14 +370,15 @@ def create_volc_visual_mock_transport(
         if custom_handler is not None:
             return custom_handler(request)
 
-        body = json.loads(request.content.decode("utf-8"))
         return httpx.Response(
             200,
             json={
                 "code": 10000,
-                "operation": body.get("operation", "enhance"),
-                "safe": True,
-                "image_b64": base64.b64encode(TINY_PNG_BYTES).decode("ascii"),
+                "message": "Success",
+                "data": {
+                    "safe": True,
+                    "binary_data_base64": [base64.b64encode(TINY_PNG_BYTES).decode("ascii")],
+                },
             },
         )
 

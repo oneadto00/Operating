@@ -1,11 +1,13 @@
-"""Doubao Speech TTS REST client returning audio bytes and SubtitleSegment timestamps."""
+"""Doubao Speech TTS v1 REST client returning audio bytes and SubtitleSegment timestamps."""
 
 from __future__ import annotations
 
 import base64
 import binascii
+import json
+import uuid
 from collections.abc import Callable
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -15,6 +17,8 @@ from operating.config.errors import ErrorCode, OperatingError, PipelineStage
 from operating.config.redaction import register_secrets
 from operating.config.settings import OperatingSettings
 from operating.core.schemas import SubtitleSegment, validate_pinned_model_id
+
+_SENTENCE_END_PUNCT = frozenset("。！？；!?;")
 
 
 class DoubaoTTSResult(BaseModel):
@@ -32,8 +36,124 @@ class DoubaoTTSResult(BaseModel):
     telemetry: ClientTelemetry
 
 
+def _parse_frontend_segments(
+    raw_frontend: Any,
+    *,
+    duration_sec: float | None,
+) -> list[SubtitleSegment]:
+    """Parse OpenSpeech `addition.frontend` unitTson words into sentence SubtitleSegments."""
+    if isinstance(raw_frontend, str):
+        try:
+            frontend_obj = json.loads(raw_frontend)
+        except json.JSONDecodeError as exc:
+            raise OperatingError(
+                code=ErrorCode.E3004_EXTERNAL_API_ERROR,
+                stage=PipelineStage.TTS_AUDIO,
+                message=f"Doubao TTS addition.frontend is not valid JSON: {exc}",
+                retryable=False,
+            ) from exc
+    elif isinstance(raw_frontend, dict):
+        frontend_obj = raw_frontend
+    else:
+        raise OperatingError(
+            code=ErrorCode.E3004_EXTERNAL_API_ERROR,
+            stage=PipelineStage.TTS_AUDIO,
+            message="Doubao TTS response missing 'addition.frontend' timestamp alignment",
+            retryable=False,
+        )
+
+    raw_words = frontend_obj.get("words") if isinstance(frontend_obj, dict) else None
+    if not isinstance(raw_words, list) or not raw_words:
+        raise OperatingError(
+            code=ErrorCode.E3004_EXTERNAL_API_ERROR,
+            stage=PipelineStage.TTS_AUDIO,
+            message="Doubao TTS addition.frontend missing non-empty 'words' array",
+            retryable=False,
+        )
+
+    word_items: list[tuple[str, float, float]] = []
+    for item in raw_words:
+        if not isinstance(item, dict):
+            continue
+        word_text = str(item.get("text", item.get("word", "")))
+        if not word_text:
+            continue
+        try:
+            start_raw = float(item["start_time"])
+            end_raw = float(item["end_time"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise OperatingError(
+                code=ErrorCode.E3004_EXTERNAL_API_ERROR,
+                stage=PipelineStage.TTS_AUDIO,
+                message=f"Doubao TTS word entry missing numeric start_time/end_time: {exc}",
+                retryable=False,
+            ) from exc
+        word_items.append((word_text, start_raw, end_raw))
+
+    if not word_items:
+        raise OperatingError(
+            code=ErrorCode.E3004_EXTERNAL_API_ERROR,
+            stage=PipelineStage.TTS_AUDIO,
+            message="Doubao TTS addition.frontend contained no usable word timestamps",
+            retryable=False,
+        )
+
+    max_end_raw = max(end for _, _, end in word_items)
+    # ByteDance unitTson reports timestamps in seconds or ms depending on endpoint/voice.
+    is_ms = bool(duration_sec and duration_sec > 0.0 and max_end_raw > duration_sec * 1.5)
+    scale = 0.001 if is_ms else 1.0
+
+    grouped: list[tuple[float, float, str]] = []
+    buf_text: list[str] = []
+    buf_start: float | None = None
+    buf_end: float = 0.0
+
+    for word_text, start_raw, end_raw in word_items:
+        start_s = max(0.0, round(start_raw * scale, 3))
+        end_s = max(start_s + 0.01, round(end_raw * scale, 3))
+        if buf_start is None:
+            buf_start = start_s
+        buf_text.append(word_text)
+        buf_end = max(buf_end, end_s)
+
+        stripped = word_text.strip()
+        if stripped and (stripped[-1] in _SENTENCE_END_PUNCT or "\n" in word_text):
+            merged = "".join(buf_text).strip()
+            if merged:
+                grouped.append((buf_start, max(buf_end, buf_start + 0.01), merged))
+            buf_text = []
+            buf_start = None
+            buf_end = 0.0
+
+    if buf_text and buf_start is not None:
+        merged = "".join(buf_text).strip()
+        if merged:
+            grouped.append((buf_start, max(buf_end, buf_start + 0.01), merged))
+
+    if not grouped:
+        raise OperatingError(
+            code=ErrorCode.E3004_EXTERNAL_API_ERROR,
+            stage=PipelineStage.TTS_AUDIO,
+            message="Doubao TTS failed to build non-empty subtitle segments",
+            retryable=False,
+        )
+
+    try:
+        return [
+            SubtitleSegment(index=idx, start_sec=start_s, end_sec=end_s, text=seg_text)
+            for idx, (start_s, end_s, seg_text) in enumerate(grouped, start=1)
+        ]
+    except (ValidationError, OperatingError) as exc:
+        raise OperatingError(
+            code=ErrorCode.E3004_EXTERNAL_API_ERROR,
+            stage=PipelineStage.TTS_AUDIO,
+            message=f"Doubao TTS produced invalid subtitle segments: {exc}",
+            retryable=False,
+        ) from exc
+
+
 class DoubaoTTSClient:
-    """Pure Python client for Doubao Speech TTS synthesis with word/sentence timestamps."""
+    """Pure Python client for Doubao OpenSpeech TTS v1 synthesis with unitTson timestamps."""
 
     def __init__(
         self,
@@ -58,6 +178,7 @@ class DoubaoTTSClient:
                 details={"env_var": "DOUBAO_TTS_APP_ID"},
             )
         self._app_id = settings.doubao_tts_app_id
+        self._access_token = access_token
         self._cluster = settings.doubao_tts_cluster
         self._http = ResilientHttpClient(
             service="doubao_tts",
@@ -98,13 +219,20 @@ class DoubaoTTSClient:
                 retryable=False,
             )
 
+        reqid = str(
+            uuid.uuid5(uuid.NAMESPACE_URL, f"{pinned_model}:{voice_id}:{seed}:{cleaned_text}")
+        )
         payload, telemetry = self._http.request_json(
             "POST",
             "",
             json_body={
                 "app": {
                     "appid": self._app_id,
+                    "token": self._access_token,
                     "cluster": self._cluster,
+                },
+                "user": {
+                    "uid": f"operating-{seed}",
                 },
                 "audio": {
                     "voice_type": voice_id,
@@ -112,9 +240,10 @@ class DoubaoTTSClient:
                     "speed_ratio": speed,
                 },
                 "request": {
-                    "model_id": pinned_model,
-                    "seed": seed,
+                    "reqid": reqid,
                     "text": cleaned_text,
+                    "text_type": "plain",
+                    "operation": "query",
                     "with_frontend": 1,
                     "frontend_type": "unitTson",
                 },
@@ -124,12 +253,25 @@ class DoubaoTTSClient:
             stage=PipelineStage.TTS_AUDIO,
         )
 
-        raw_b64 = payload.get("audio_b64")
+        business_code = payload.get("code")
+        if business_code != 3000:
+            raise OperatingError(
+                code=ErrorCode.E3004_EXTERNAL_API_ERROR,
+                stage=PipelineStage.TTS_AUDIO,
+                message=(
+                    f"Doubao TTS API returned error code={business_code!r}: "
+                    f"{payload.get('message', 'unknown')}"
+                ),
+                retryable=False,
+                details={"code": business_code},
+            )
+
+        raw_b64 = payload.get("data")
         if not isinstance(raw_b64, str) or not raw_b64.strip():
             raise OperatingError(
                 code=ErrorCode.E3004_EXTERNAL_API_ERROR,
                 stage=PipelineStage.TTS_AUDIO,
-                message="Doubao TTS response missing 'audio_b64'",
+                message="Doubao TTS response missing base64 audio 'data'",
                 retryable=False,
             )
         try:
@@ -150,28 +292,28 @@ class DoubaoTTSClient:
                 retryable=False,
             )
 
-        raw_segments = payload.get("segments")
-        if not isinstance(raw_segments, list) or not raw_segments:
-            raise OperatingError(
-                code=ErrorCode.E3004_EXTERNAL_API_ERROR,
-                stage=PipelineStage.TTS_AUDIO,
-                message="Doubao TTS response missing aligned subtitle 'segments'",
-                retryable=False,
-            )
+        raw_addition = payload.get("addition")
+        addition: dict[str, Any] = raw_addition if isinstance(raw_addition, dict) else {}
+        duration_sec_parsed: float | None = None
+        raw_dur = addition.get("duration")
+        if raw_dur is not None:
+            try:
+                dur_ms = float(raw_dur)
+                if dur_ms > 0.0:
+                    duration_sec_parsed = round(dur_ms / 1000.0, 3)
+            except (TypeError, ValueError):
+                duration_sec_parsed = None
 
-        try:
-            segments = [SubtitleSegment.model_validate(item) for item in raw_segments]
-        except (ValidationError, OperatingError) as exc:
-            raise OperatingError(
-                code=ErrorCode.E3004_EXTERNAL_API_ERROR,
-                stage=PipelineStage.TTS_AUDIO,
-                message=f"Doubao TTS returned invalid subtitle segments: {exc}",
-                retryable=False,
-            ) from exc
+        segments = _parse_frontend_segments(
+            addition.get("frontend"),
+            duration_sec=duration_sec_parsed,
+        )
+        duration_sec = (
+            duration_sec_parsed if duration_sec_parsed is not None else segments[-1].end_sec
+        )
 
         audio_fmt_raw = payload.get("audio_format", "wav")
         audio_format: Literal["wav", "mp3"] = "mp3" if audio_fmt_raw == "mp3" else "wav"
-        duration_sec = float(payload.get("duration_sec", segments[-1].end_sec))
         char_count = len(cleaned_text)
         updated_telemetry = telemetry.model_copy(
             update={"usage_units": {"characters": float(char_count)}}
