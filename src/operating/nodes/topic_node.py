@@ -91,6 +91,7 @@ class CSLoadApprovedTopic:
             batch_id=batch_id,
             topic_id=topic.topic_id,
             topic_title=topic.title,
+            visual_style=topic.visual_style,
             work_dir=str(work_dir),
             steps=[step],
         )

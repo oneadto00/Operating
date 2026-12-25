@@ -18,6 +18,7 @@ from operating.core.media.ffmpeg_builder import (
 
 GOLDEN_DIR = Path(__file__).resolve().parents[2] / "golden"
 GOLDEN_ASSEMBLE_PATH = GOLDEN_DIR / "ffmpeg_assemble_cmd.json"
+GOLDEN_ASSEMBLE_LOOP_PATH = GOLDEN_DIR / "ffmpeg_assemble_loop_cmd.json"
 GOLDEN_COVER_PATH = GOLDEN_DIR / "ffmpeg_cover_cmd.json"
 
 
@@ -40,6 +41,20 @@ def test_build_assemble_command_with_bgm_matches_golden_file() -> None:
     )
     actual = build_assemble_command(spec)
     expected = json.loads(GOLDEN_ASSEMBLE_PATH.read_text(encoding="utf-8"))
+    assert actual == expected
+
+
+def test_build_assemble_command_with_loop_video_matches_golden_file() -> None:
+    spec = AssembleSpec(
+        video_path="inputs/video_clip.mp4",
+        voice_audio_path="inputs/voice.wav",
+        subtitle_ass_path="inputs/subtitles.ass",
+        output_path="outputs/task_003/final.mp4",
+        bgm_audio_path=None,
+        loop_video=True,
+    )
+    actual = build_assemble_command(spec)
+    expected = json.loads(GOLDEN_ASSEMBLE_LOOP_PATH.read_text(encoding="utf-8"))
     assert actual == expected
 
 

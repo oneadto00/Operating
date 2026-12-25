@@ -46,6 +46,7 @@ class AssembleSpec(BaseModel):
     output_path: str
     bgm_audio_path: str | None = None
     bgm_volume: float = 0.12
+    loop_video: bool = False
     width: int = 1080
     height: int = 1920
     fps: int = 30
@@ -70,8 +71,15 @@ class AssembleSpec(BaseModel):
         height = data.get("height", 1920)
         fps = data.get("fps", 30)
         bgm_volume = data.get("bgm_volume", 0.12)
+        loop_video = data.get("loop_video", False)
         video_crf = data.get("video_crf", 20)
         video_preset = data.get("video_preset", "medium")
+
+        if not isinstance(loop_video, bool):
+            _raise_cmd_invalid(
+                f"AssembleSpec loop_video must be a boolean, got {loop_video!r}",
+                {"loop_video": str(loop_video)},
+            )
 
         if not isinstance(width, int) or isinstance(width, bool) or width <= 0:
             _raise_cmd_invalid(f"AssembleSpec width must be > 0, got {width!r}", {"width": width})
@@ -162,14 +170,17 @@ def build_assemble_command(spec: AssembleSpec) -> list[str]:
         f"fps={spec.fps},ass='{escaped_ass}'[vout]"
     )
 
-    cmd: list[str] = [
-        "ffmpeg",
-        "-y",
-        "-i",
-        spec.video_path,
-        "-i",
-        spec.voice_audio_path,
-    ]
+    cmd: list[str] = ["ffmpeg", "-y"]
+    if spec.loop_video:
+        cmd.extend(["-stream_loop", "-1"])
+    cmd.extend(
+        [
+            "-i",
+            spec.video_path,
+            "-i",
+            spec.voice_audio_path,
+        ]
+    )
 
     if spec.bgm_audio_path is not None:
         cmd.extend(["-i", spec.bgm_audio_path])

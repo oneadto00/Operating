@@ -228,9 +228,14 @@ def test_is_changed_is_deterministic_for_all_external_generation_nodes() -> None
 def test_all_eleven_nodes_execute_offline_and_produce_valid_publish_package(
     tmp_path: Path,
 ) -> None:
-    ark, tts, visual = _build_offline_clients()
+    recorded_ark_requests: list[httpx.Request] = []
+    ark, tts, visual = _build_offline_clients(
+        ark_transport=create_ark_mock_transport(recorded_requests=recorded_ark_requests)
+    )
     runner = FakeSubprocessRunner()
-    topic_json = json.dumps(build_sample_approved_topic_dict(), ensure_ascii=False)
+    topic_dict = build_sample_approved_topic_dict()
+    topic_dict["visual_style"] = "极简科技蓝板书风"
+    topic_json = json.dumps(topic_dict, ensure_ascii=False)
 
     with RuntimeRegistry.override(
         settings=build_dummy_settings(),
@@ -309,7 +314,7 @@ def test_all_eleven_nodes_execute_offline_and_produce_valid_publish_package(
             meta_ctx=ctx,
             fail_on_qc_error=True,
         )
-        package_dir_str, meta_json_str = CSBuildPublishPackage().execute(
+        publish_output = CSBuildPublishPackage().execute(
             topic=topic_out,
             script=script_out,
             compliance_report=compliance_out,
@@ -319,6 +324,24 @@ def test_all_eleven_nodes_execute_offline_and_produce_valid_publish_package(
             ass_path=ass_path,
             meta_ctx=ctx,
         )
+
+    assert isinstance(publish_output, dict)
+    assert "ui" in publish_output and "result" in publish_output
+    package_dir_str, meta_json_str = publish_output["result"]
+    assert publish_output["ui"]["package_dir"] == [package_dir_str]
+    assert publish_output["ui"]["meta_json_path"] == [meta_json_str]
+
+    # Verify Seedream received topic.visual_style via MetaContext instead of hardcoded style.
+    image_req = next(r for r in recorded_ark_requests if r.url.path.endswith("/images/generations"))
+    image_body = json.loads(image_req.content.decode("utf-8"))
+    assert "极简科技蓝板书风" in image_body["prompt"]
+
+    # Verify CSFFmpegAssemble loops short Seedance clip to match full narration duration.
+    assemble_cmd = runner.commands[0]
+    assert assemble_cmd[0] == "ffmpeg"
+    loop_idx = assemble_cmd.index("-stream_loop")
+    assert assemble_cmd[loop_idx + 1] == "-1"
+    assert assemble_cmd[loop_idx + 2] == "-i"
 
     parsed_ctx = MetaContext.model_validate_json(ctx)
     assert len(parsed_ctx.steps) == 10

@@ -72,7 +72,7 @@ class CSBuildPublishPackage:
         cover_path: str,
         ass_path: str,
         meta_ctx: str,
-    ) -> tuple[str, str]:
+    ) -> dict[str, Any]:
         """Assemble publish_package directory with video, cover, subtitles, copy, and meta.json."""
         started = time.monotonic()
         stage = PipelineStage.PUBLISH_PACKAGE
@@ -150,4 +150,10 @@ class CSBuildPublishPackage:
         )
 
         log_node_complete(stage, "CSBuildPublishPackage", final_ctx.task_id, dur_ms)
-        return (str(package_dir), str(dst_meta))
+        return {
+            "ui": {
+                "package_dir": [str(package_dir)],
+                "meta_json_path": [str(dst_meta)],
+            },
+            "result": (str(package_dir), str(dst_meta)),
+        }

@@ -18,7 +18,7 @@ from operating.clients import ArkClient, DoubaoTTSClient, VolcVisualClient
 from operating.config.errors import ErrorCode, OperatingError, PipelineStage
 from operating.config.logging import get_logger
 from operating.config.redaction import redact_text
-from operating.config.settings import OperatingSettings, load_settings
+from operating.config.settings import OperatingSettings, load_runtime_settings
 from operating.core.cost import DEFAULT_MODEL_PRICING_CNY, CostEstimator, ModelPricing
 from operating.core.schemas import StepExecutionMetric
 
@@ -100,6 +100,7 @@ class MetaContext(BaseModel):
     batch_id: str = Field(min_length=1)
     topic_id: str = Field(min_length=1)
     topic_title: str = Field(min_length=1)
+    visual_style: str = Field(default="简洁教学视觉卡片风", min_length=1)
     template_version: str = Field(default="v1.0.0", min_length=1)
     prompt_version: str = Field(default="1.0.0", min_length=1)
     prompt_sha256: str = Field(default="0" * 64, pattern=r"^[a-f0-9]{64}$")
@@ -253,7 +254,7 @@ class RuntimeContext:
     def get_settings(self) -> OperatingSettings:
         """Return injected or lazily loaded OperatingSettings."""
         if self._settings is None:
-            self._settings = load_settings()
+            self._settings = load_runtime_settings()
         return self._settings
 
     def get_ark_client(self) -> ArkClient:

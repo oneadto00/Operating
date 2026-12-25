@@ -76,6 +76,7 @@ class CSFFmpegAssemble:
             subtitle_ass_path=ass_path,
             output_path=str(video_out),
             bgm_audio_path=bgm_audio_path.strip() or None,
+            loop_video=True,
             width=width,
             height=height,
             fps=fps,

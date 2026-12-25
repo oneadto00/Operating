@@ -84,7 +84,7 @@ class CSArkSeedream:
             "1.0.0",
             {
                 "scene_description": image_scene.visual_prompt,
-                "visual_style": "简洁教学视觉卡片风",
+                "visual_style": ctx.visual_style,
                 "aspect_ratio": f"{width}:{height}",
             },
         )

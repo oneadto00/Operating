@@ -114,8 +114,15 @@ def _execute_comfyui_api_workflow(
 
         fn = getattr(node_instance, node_cls.FUNCTION)
         result = fn(**resolved_kwargs)
-        assert isinstance(result, tuple), f"Node {node_id} ({class_type}) must return a tuple"
-        node_outputs[node_id] = result
+        if isinstance(result, dict) and "result" in result:
+            unpacked = result["result"]
+            assert isinstance(unpacked, tuple), (
+                f"Node {node_id} ({class_type}) 'result' must be a tuple"
+            )
+            node_outputs[node_id] = unpacked
+        else:
+            assert isinstance(result, tuple), f"Node {node_id} ({class_type}) must return a tuple"
+            node_outputs[node_id] = result
 
     return node_outputs
 
