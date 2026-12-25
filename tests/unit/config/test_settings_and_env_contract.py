@@ -10,7 +10,7 @@ from pydantic import SecretStr
 
 from operating.config.errors import ErrorCode, OperatingError, PipelineStage
 from operating.config.redaction import REDACTED_PLACEHOLDER, clear_registered_secrets, redact_text
-from operating.config.settings import OperatingSettings, load_settings
+from operating.config.settings import OperatingSettings, load_runtime_settings, load_settings
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ENV_EXAMPLE_PATH = REPO_ROOT / ".env.example"
@@ -119,6 +119,53 @@ def test_load_settings_reads_explicit_env_file_only(tmp_path: Path) -> None:
     settings = load_settings(env_file=env_file)
     assert settings.operating_env == "test"
     assert settings.require_secret("ARK_API_KEY") == "DUMMY_FROM_FILE_777"
+
+
+def test_empty_env_values_fall_back_to_defaults_like_copied_env_example(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # Simulate copying .env.example to .env and only filling ARK_API_KEY.
+    template_lines = ENV_EXAMPLE_PATH.read_text(encoding="utf-8").splitlines()
+    filled_lines = [
+        "ARK_API_KEY=DUMMY_COPIED_KEY_999" if line.startswith("ARK_API_KEY=") else line
+        for line in template_lines
+    ]
+    copied_env = tmp_path / ".env"
+    copied_env.write_text("\n".join(filled_lines) + "\n", encoding="utf-8")
+
+    settings = load_settings(env_file=copied_env)
+    assert settings.operating_env == "dev"
+    assert settings.operating_log_level == "INFO"
+    assert settings.operating_max_concurrency == 4
+    assert settings.operating_daily_budget_cny == 200.0
+    assert settings.comfyui_base_url == "http://127.0.0.1:8188"
+    assert settings.comfyui_timeout_seconds == 300.0
+    assert settings.ark_base_url == "https://ark.cn-beijing.volces.com/api/v3"
+    assert settings.doubao_tts_cluster == "volcano_tts"
+    assert settings.volc_visual_region == "cn-north-1"
+    assert settings.require_secret("ARK_API_KEY") == "DUMMY_COPIED_KEY_999"
+
+    # Also verify empty OS environment variables fall back to defaults cleanly.
+    monkeypatch.setenv("OPERATING_ENV", "")
+    monkeypatch.setenv("OPERATING_MAX_CONCURRENCY", "  ")
+    monkeypatch.setenv("ARK_BASE_URL", "")
+    env_settings = load_settings()
+    assert env_settings.operating_env == "dev"
+    assert env_settings.operating_max_concurrency == 4
+    assert env_settings.ark_base_url == "https://ark.cn-beijing.volces.com/api/v3"
+
+
+def test_load_runtime_settings_discovers_dotenv_in_search_dir(tmp_path: Path) -> None:
+    dotenv_path = tmp_path / ".env"
+    dotenv_path.write_text(
+        "OPERATING_ENV=prod\nARK_API_KEY=DUMMY_RUNTIME_DOTENV_888\nCOMFYUI_BASE_URL=\n",
+        encoding="utf-8",
+    )
+    settings = load_runtime_settings(search_dir=tmp_path)
+    assert settings.operating_env == "prod"
+    assert settings.comfyui_base_url == "http://127.0.0.1:8188"
+    assert settings.require_secret("ARK_API_KEY") == "DUMMY_RUNTIME_DOTENV_888"
 
 
 @pytest.mark.live

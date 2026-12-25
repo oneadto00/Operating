@@ -1,6 +1,10 @@
 """Pure-Python human-in-the-loop governance engine (gates, rejections, template diffs)."""
 
-from operating.core.hitl.diff_proposal import TemplateDiffManager, TemplateDiffProposal
+from operating.core.hitl.diff_proposal import (
+    HumanApprovalReceipt,
+    TemplateDiffManager,
+    TemplateDiffProposal,
+)
 from operating.core.hitl.gates import (
     ContentGateRecord,
     ContentLifecycleState,
@@ -20,6 +24,7 @@ __all__ = [
     "ContentLifecycleState",
     "GateTransitionEvent",
     "HITLGateController",
+    "HumanApprovalReceipt",
     "HumanDecision",
     "RejectionAnalytics",
     "RejectionLogEntry",

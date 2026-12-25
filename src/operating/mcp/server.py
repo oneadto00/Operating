@@ -12,7 +12,7 @@ from mcp.server.fastmcp import FastMCP
 from operating.clients.comfyui import ComfyUIClient
 from operating.clients.feishu import FeishuClient
 from operating.config.logging import configure_logging
-from operating.config.settings import OperatingSettings, load_settings
+from operating.config.settings import OperatingSettings, load_runtime_settings
 from operating.mcp.tools_eval import handle_evaluate_batch
 from operating.mcp.tools_hitl import (
     handle_apply_approved_diff,
@@ -77,6 +77,7 @@ def create_mcp_server(
             batch_seed=batch_seed,
             settings=settings,
             feishu_client=feishu_client,
+            allowed_output_root=repo_root,
         )
 
     @mcp.tool(
@@ -147,6 +148,7 @@ def create_mcp_server(
             feishu_client=feishu_client,
             gate_store_path=gate_store_path,
             rejection_log_path=rejection_log_path,
+            outputs_root=(repo_root / "outputs" if repo_root is not None else None),
         )
 
     @mcp.tool(
@@ -219,7 +221,7 @@ def list_registered_tool_specs(server: FastMCP | None = None) -> list[dict[str, 
 
 def main() -> None:
     """Launch the Operating MCP stdio server with JSONL logs routed exclusively to stderr."""
-    active_settings = load_settings()
+    active_settings = load_runtime_settings()
     configure_logging(
         level=active_settings.operating_log_level,
         stream=sys.stderr,

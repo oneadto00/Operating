@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from operating.config.errors import ErrorCode, OperatingError, PipelineStage
@@ -59,6 +60,21 @@ class OperatingSettings(BaseSettings):
     feishu_bitable_app_token: str | None = None
     feishu_topics_table_id: str | None = None
     feishu_reviews_table_id: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_empty_string_env_values(cls, data: Any) -> Any:
+        """Drop empty/whitespace env values (e.g. copied .env.example) so defaults apply cleanly."""
+        if not isinstance(data, dict):
+            return data
+        cleaned: dict[str, Any] = {}
+        for key, value in data.items():
+            if isinstance(value, str) and not value.strip():
+                continue
+            if isinstance(value, SecretStr) and not value.get_secret_value().strip():
+                continue
+            cleaned[key] = value
+        return cleaned
 
     @field_validator(
         "ark_api_key",
@@ -171,3 +187,30 @@ def load_settings(env_file: str | Path | None = None) -> OperatingSettings:
 
     register_secrets(settings.all_secret_values())
     return settings
+
+
+def discover_default_env_file(search_dir: Path | None = None) -> Path | None:
+    """Locate a local `.env` file in `search_dir`, current working directory, or repo root."""
+    if search_dir is not None:
+        candidate = search_dir / ".env"
+        return candidate if candidate.is_file() else None
+
+    for candidate in (Path.cwd() / ".env", Path(__file__).resolve().parents[3] / ".env"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def load_runtime_settings(
+    env_file: str | Path | None = None,
+    *,
+    search_dir: Path | None = None,
+) -> OperatingSettings:
+    """Load settings for runtime entrypoints, auto-discovering local `.env` when outside pytest."""
+    if env_file is not None:
+        return load_settings(env_file=env_file)
+    if search_dir is not None:
+        return load_settings(env_file=discover_default_env_file(search_dir))
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return load_settings(env_file=None)
+    return load_settings(env_file=discover_default_env_file())

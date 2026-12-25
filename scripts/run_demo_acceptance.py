@@ -365,38 +365,51 @@ def _check_single_package_smoke(repo_root: Path, output_dir: Path) -> dict[str, 
                 json={
                     "id": "vid-demo-001",
                     "status": "succeeded",
-                    "duration_sec": 5.0,
-                    "video_b64": base64.b64encode(_TINY_MP4).decode("ascii"),
+                    "duration": 5.0,
+                    "content": {
+                        "video_url": (
+                            "https://tos.demo.local/seedance/vid-demo-001.mp4?X-Tos-Signature=demo"
+                        )
+                    },
                 },
             )
+        if request.url.host == "tos.demo.local" and request.method == "GET":
+            return httpx.Response(200, content=_TINY_MP4, headers={"Content-Type": "video/mp4"})
         return httpx.Response(404, json={"error": path})
 
-    def _tts_handler(_: httpx.Request) -> httpx.Response:
+    def _tts_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        frontend = {
+            "words": [
+                {"text": "第一段教学讲解。", "start_time": 0.0, "end_time": 15.0},
+                {"text": "第二段语法拆解。", "start_time": 15.0, "end_time": 30.0},
+                {"text": "第三段边界总结。", "start_time": 30.0, "end_time": 45.0},
+            ]
+        }
         return httpx.Response(
             200,
             json={
+                "reqid": str(body.get("request", {}).get("reqid", "req-demo-001")),
                 "code": 3000,
                 "message": "Success",
-                "audio_b64": base64.b64encode(_TINY_WAV).decode("ascii"),
-                "audio_format": "wav",
-                "duration_sec": 45.0,
-                "segments": [
-                    {"index": 1, "start_sec": 0.0, "end_sec": 15.0, "text": "第一段教学讲解。"},
-                    {"index": 2, "start_sec": 15.0, "end_sec": 30.0, "text": "第二段语法拆解。"},
-                    {"index": 3, "start_sec": 30.0, "end_sec": 45.0, "text": "第三段边界总结。"},
-                ],
+                "data": base64.b64encode(_TINY_WAV).decode("ascii"),
+                "addition": {
+                    "duration": "45000",
+                    "frontend": json.dumps(frontend, ensure_ascii=False),
+                },
             },
         )
 
-    def _visual_handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content.decode("utf-8"))
+    def _visual_handler(_: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
             json={
                 "code": 10000,
-                "operation": body.get("operation", "enhance"),
-                "safe": True,
-                "image_b64": base64.b64encode(_TINY_PNG).decode("ascii"),
+                "message": "Success",
+                "data": {
+                    "safe": True,
+                    "binary_data_base64": [base64.b64encode(_TINY_PNG).decode("ascii")],
+                },
             },
         )
 
@@ -444,7 +457,13 @@ def _check_single_package_smoke(repo_root: Path, output_dir: Path) -> dict[str, 
                     else:
                         kwargs[inp_name] = raw_val
                 fn = getattr(node_cls(), node_cls.FUNCTION)
-                outputs[node_id] = fn(**kwargs)
+                raw_out = fn(**kwargs)
+                unpacked = (
+                    raw_out["result"]
+                    if isinstance(raw_out, dict) and "result" in raw_out
+                    else raw_out
+                )
+                outputs[node_id] = tuple(unpacked)
     finally:
         ark.close()
         tts.close()
@@ -754,39 +773,60 @@ def _check_secret_scan(repo_root: Path, output_dir: Path) -> dict[str, Any]:
             if "=" not in line or line.split("=", 1)[1].strip() != "":
                 findings.append(f".env.example:{idx} must contain empty value only")
 
-    scanned_files = 0
-    for root in (repo_root, output_dir):
-        if not root.exists():
-            continue
-        for file_path in sorted(root.rglob("*")):
+    files_to_scan: list[tuple[Path, Path]] = []
+    if (repo_root / ".git").exists():
+        tracked_proc = subprocess.run(
+            ["git", "ls-files"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        for line in tracked_proc.stdout.splitlines():
+            rel_str = line.strip()
+            if not rel_str:
+                continue
+            candidate = repo_root / rel_str
+            if candidate.is_file():
+                files_to_scan.append((candidate, Path(rel_str)))
+    else:
+        for file_path in sorted(repo_root.rglob("*")):
             if not file_path.is_file():
                 continue
-            rel = file_path.relative_to(root)
-            if root == repo_root and any(part in _SKIP_SCAN_DIRS for part in rel.parts):
+            rel = file_path.relative_to(repo_root)
+            if any(part in _SKIP_SCAN_DIRS or part.startswith(".") for part in rel.parts[:-1]):
                 continue
             if rel.name == ".env" or (rel.name.startswith(".env.") and rel.name != ".env.example"):
                 continue
-            if rel.parts[:2] == (".specify", "scripts") and rel.name == "check_secrets.py":
-                continue
-            raw = file_path.read_bytes()
-            if b"\x00" in raw[:4096]:
-                continue
-            text = raw.decode("utf-8", errors="ignore")
-            scanned_files += 1
-            if redactor.contains_secret(text) or _HARDCODED_ENV_RE.search(text):
-                findings.append(f"Potential secret detected in {file_path}")
-            if rel.name.endswith("_api.json"):
-                parsed = json.loads(text)
-                if isinstance(parsed, dict):
-                    for node_id, node_def in parsed.items():
-                        inputs = node_def.get("inputs", {}) if isinstance(node_def, dict) else {}
-                        if isinstance(inputs, dict):
-                            for inp_key in inputs:
-                                if str(inp_key).lower() in FORBIDDEN_WORKFLOW_SECRET_KEYS:
-                                    findings.append(
-                                        f"Forbidden secret input '{inp_key}' "
-                                        f"in {rel} node {node_id}"
-                                    )
+            files_to_scan.append((file_path, rel))
+
+    if output_dir.exists():
+        for file_path in sorted(output_dir.rglob("*")):
+            if file_path.is_file():
+                files_to_scan.append((file_path, file_path.relative_to(output_dir)))
+
+    scanned_files = 0
+    for file_path, rel in files_to_scan:
+        if rel.name == ".env" or (rel.name.startswith(".env.") and rel.name != ".env.example"):
+            continue
+        raw = file_path.read_bytes()
+        if b"\x00" in raw[:4096]:
+            continue
+        text = raw.decode("utf-8", errors="ignore")
+        scanned_files += 1
+        if redactor.contains_secret(text) or _HARDCODED_ENV_RE.search(text):
+            findings.append(f"Potential secret detected in {file_path}")
+        if rel.name.endswith("_api.json"):
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                for node_id, node_def in parsed.items():
+                    inputs = node_def.get("inputs", {}) if isinstance(node_def, dict) else {}
+                    if isinstance(inputs, dict):
+                        for inp_key in inputs:
+                            if str(inp_key).lower() in FORBIDDEN_WORKFLOW_SECRET_KEYS:
+                                findings.append(
+                                    f"Forbidden secret input '{inp_key}' in {rel} node {node_id}"
+                                )
 
     if findings:
         raise RuntimeError(f"Secret scan failed with {len(findings)} finding(s): {findings[:5]}")

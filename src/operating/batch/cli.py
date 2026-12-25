@@ -21,7 +21,7 @@ from operating.config.logging import (
     get_logger,
 )
 from operating.config.redaction import redact_value
-from operating.config.settings import OperatingSettings, load_settings
+from operating.config.settings import OperatingSettings, load_runtime_settings
 
 _logger = get_logger(__name__)
 
@@ -159,18 +159,17 @@ def run_cli(
         raw_code = exc.code if isinstance(exc.code, int) else 1
         return 0 if raw_code == 0 else 1
 
-    active_settings = settings if settings is not None else load_settings()
-    configure_logging(
-        level=active_settings.operating_log_level,
-        stream=sys.stderr,
-        secrets=active_settings.all_secret_values(),
-    )
-
     file_handler: logging.FileHandler | None = None
     owns_client = False
     client = comfyui_client
 
     try:
+        active_settings = settings if settings is not None else load_runtime_settings()
+        configure_logging(
+            level=active_settings.operating_log_level,
+            stream=sys.stderr,
+            secrets=active_settings.all_secret_values(),
+        )
         planner = BatchPlanner(active_settings)
         plan, template_workflow = planner.build_plan_from_file(
             args.manifest,

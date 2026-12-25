@@ -12,7 +12,78 @@ from operating.clients.comfyui import ComfyUIClient
 from operating.clients.feishu import FeishuClient
 from operating.config.errors import ErrorCode, OperatingError, PipelineStage
 from operating.config.redaction import redact_value, register_secrets
-from operating.config.settings import OperatingSettings, load_settings
+from operating.config.settings import OperatingSettings, load_runtime_settings
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_FORBIDDEN_WRITE_PARTS = frozenset({"src", "prompts", "workflows", "docker", ".git"})
+
+
+def _resolve_safe_manifest_path(
+    output_manifest_path: str,
+    *,
+    allowed_output_root: Path | None,
+) -> Path:
+    """Resolve and constrain manifest output path inside allowed directory boundaries."""
+    cleaned = output_manifest_path.strip()
+    if not cleaned:
+        raise OperatingError(
+            code=ErrorCode.E2002_SCHEMA_INVALID,
+            stage=PipelineStage.TOPIC_LOAD,
+            message="output_manifest_path must be a non-empty file path",
+            retryable=False,
+        )
+
+    raw = Path(cleaned)
+    if ".." in raw.parts:
+        raise OperatingError(
+            code=ErrorCode.E2002_SCHEMA_INVALID,
+            stage=PipelineStage.TOPIC_LOAD,
+            message=f"output_manifest_path must not contain '..' traversal: {cleaned!r}",
+            retryable=False,
+            details={"output_manifest_path": cleaned},
+        )
+
+    if allowed_output_root is not None:
+        base_root = allowed_output_root.resolve()
+        resolved = (raw if raw.is_absolute() else base_root / raw).resolve()
+        if not resolved.is_relative_to(base_root) or resolved == base_root:
+            raise OperatingError(
+                code=ErrorCode.E2002_SCHEMA_INVALID,
+                stage=PipelineStage.TOPIC_LOAD,
+                message=(
+                    f"output_manifest_path escapes allowed output directory '{base_root}': "
+                    f"{cleaned!r}"
+                ),
+                retryable=False,
+                details={"output_manifest_path": cleaned},
+            )
+        rel_parts = resolved.relative_to(base_root).parts
+        if any(part in _FORBIDDEN_WRITE_PARTS for part in rel_parts) or resolved.name.startswith(
+            ".env"
+        ):
+            raise OperatingError(
+                code=ErrorCode.E2002_SCHEMA_INVALID,
+                stage=PipelineStage.TOPIC_LOAD,
+                message=f"output_manifest_path targets a protected path: {cleaned!r}",
+                retryable=False,
+                details={"output_manifest_path": cleaned},
+            )
+        return resolved
+
+    # Production default: allow writes strictly inside repo outputs/ or tmp/.
+    allowed_dirs = ((_REPO_ROOT / "outputs").resolve(), (_REPO_ROOT / "tmp").resolve())
+    resolved = (raw if raw.is_absolute() else _REPO_ROOT / raw).resolve()
+    if not any(
+        resolved.is_relative_to(root_dir) and resolved != root_dir for root_dir in allowed_dirs
+    ):
+        raise OperatingError(
+            code=ErrorCode.E2002_SCHEMA_INVALID,
+            stage=PipelineStage.TOPIC_LOAD,
+            message=(f"output_manifest_path must reside inside 'outputs/' or 'tmp/': {cleaned!r}"),
+            retryable=False,
+            details={"output_manifest_path": cleaned},
+        )
+    return resolved
 
 
 def handle_sync_approved_topics(
@@ -25,10 +96,16 @@ def handle_sync_approved_topics(
     feishu_client: FeishuClient | None = None,
     workflow_path: str = "workflows/course_short_v1_api.json",
     output_root: str = "outputs",
+    allowed_output_root: Path | None = None,
 ) -> dict[str, Any]:
     """Fetch human-approved topics from official Feishu API and write a validated BatchManifest."""
-    active_settings = settings if settings is not None else load_settings()
+    active_settings = settings if settings is not None else load_runtime_settings()
     register_secrets(active_settings.all_secret_values())
+
+    target = _resolve_safe_manifest_path(
+        output_manifest_path,
+        allowed_output_root=allowed_output_root,
+    )
 
     bounded_limit = max(1, min(limit, MAX_BATCH_TOPICS))
     owns_client = False
@@ -60,7 +137,6 @@ def handle_sync_approved_topics(
         output_root=output_root,
         topics=selected_topics,
     )
-    target = Path(output_manifest_path)
     atomic_write_json(manifest.model_dump(mode="json"), target)
 
     return redact_value(
@@ -84,7 +160,7 @@ def handle_dispatch_batch(
     comfyui_client: ComfyUIClient | None = None,
 ) -> dict[str, Any]:
     """Plan or dispatch a validated BatchManifest strictly via ComfyUI HTTP API."""
-    active_settings = settings if settings is not None else load_settings()
+    active_settings = settings if settings is not None else load_runtime_settings()
     register_secrets(active_settings.all_secret_values())
 
     planner = BatchPlanner(active_settings)

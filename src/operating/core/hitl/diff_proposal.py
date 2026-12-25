@@ -26,6 +26,32 @@ _logger = get_logger(__name__)
 _PROPOSAL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
+class HumanApprovalReceipt(BaseModel):
+    """Out-of-band human CLI approval receipt required before MCP can apply a template diff."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    proposal_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    target_rel_path: str = Field(min_length=1)
+    base_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    approved_by: str = Field(min_length=1)
+    approved_at: datetime
+    approval_channel: Literal["human_cli"] = "human_cli"
+    receipt_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+def _compute_receipt_sha256(
+    *,
+    proposal_id: str,
+    target_rel_path: str,
+    base_sha256: str,
+    approved_by: str,
+    approval_channel: str,
+) -> str:
+    canonical = f"{proposal_id}|{target_rel_path}|{base_sha256}|{approved_by}|{approval_channel}"
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 class TemplateDiffProposal(BaseModel):
     """Auditable unified-diff modification proposal targeting a file inside prompts/."""
 
@@ -218,11 +244,143 @@ class TemplateDiffManager:
             )
         return TemplateDiffProposal.model_validate_json(prop_path.read_text(encoding="utf-8"))
 
+    def _approval_receipt_path(self, proposal_id: str) -> Path:
+        if not _PROPOSAL_ID_RE.fullmatch(proposal_id):
+            raise OperatingError(
+                code=ErrorCode.E8003_TEMPLATE_DIFF_UNAPPROVED,
+                stage=PipelineStage.SCRIPT_GEN,
+                message=f"Invalid proposal_id format: {proposal_id!r}",
+                retryable=False,
+                details={"proposal_id": proposal_id},
+            )
+        return self._proposals_dir / "approvals" / f"{proposal_id}.approval.json"
+
+    def approve_proposal(
+        self,
+        *,
+        proposal_id: str,
+        decision: HumanDecision | Mapping[str, Any] | None,
+    ) -> HumanApprovalReceipt:
+        """Issue an out-of-band human CLI approval receipt for a pending template diff proposal."""
+        human = coerce_human_decision(
+            decision,
+            stage=PipelineStage.SCRIPT_GEN,
+            error_code=ErrorCode.E8003_TEMPLATE_DIFF_UNAPPROVED,
+        )
+        proposal = self.load_proposal(proposal_id)
+        if proposal.status != "pending_human_approval":
+            raise OperatingError(
+                code=ErrorCode.E8003_TEMPLATE_DIFF_UNAPPROVED,
+                stage=PipelineStage.SCRIPT_GEN,
+                message=(
+                    f"Template diff proposal '{proposal_id}' is not pending approval "
+                    f"(status={proposal.status})"
+                ),
+                retryable=False,
+                details={"proposal_id": proposal_id, "status": proposal.status},
+            )
+
+        _, target_path = self._resolve_prompts_target(proposal.target_rel_path)
+        current_sha256 = _sha256_bytes(target_path.read_bytes())
+        if current_sha256 != proposal.base_sha256:
+            raise OperatingError(
+                code=ErrorCode.E8003_TEMPLATE_DIFF_UNAPPROVED,
+                stage=PipelineStage.SCRIPT_GEN,
+                message=(
+                    f"Target file '{proposal.target_rel_path}' changed since proposal "
+                    f"'{proposal_id}' was created (base sha256 mismatch)"
+                ),
+                retryable=False,
+                details={
+                    "proposal_id": proposal_id,
+                    "expected_sha256": proposal.base_sha256,
+                    "actual_sha256": current_sha256,
+                },
+            )
+
+        receipt = HumanApprovalReceipt(
+            proposal_id=proposal.proposal_id,
+            target_rel_path=proposal.target_rel_path,
+            base_sha256=proposal.base_sha256,
+            approved_by=human.reviewer_id,
+            approved_at=human.decided_at,
+            approval_channel="human_cli",
+            receipt_sha256=_compute_receipt_sha256(
+                proposal_id=proposal.proposal_id,
+                target_rel_path=proposal.target_rel_path,
+                base_sha256=proposal.base_sha256,
+                approved_by=human.reviewer_id,
+                approval_channel="human_cli",
+            ),
+        )
+        _atomic_write_text(
+            json.dumps(receipt.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n",
+            self._approval_receipt_path(proposal_id),
+        )
+        _logger.info(
+            "Out-of-band human approval receipt issued (proposal_id=%s, reviewer=%s)",
+            proposal_id,
+            human.reviewer_id,
+            extra={"stage": PipelineStage.SCRIPT_GEN.value},
+        )
+        return receipt
+
+    def load_approval_receipt(self, proposal_id: str) -> HumanApprovalReceipt | None:
+        """Load an out-of-band human approval receipt if present."""
+        receipt_path = self._approval_receipt_path(proposal_id)
+        if not receipt_path.is_file():
+            return None
+        return HumanApprovalReceipt.model_validate_json(receipt_path.read_text(encoding="utf-8"))
+
+    def _verify_human_receipt(
+        self,
+        proposal: TemplateDiffProposal,
+        human: HumanDecision,
+    ) -> HumanApprovalReceipt:
+        receipt = self.load_approval_receipt(proposal.proposal_id)
+        if receipt is None:
+            raise OperatingError(
+                code=ErrorCode.E8003_TEMPLATE_DIFF_UNAPPROVED,
+                stage=PipelineStage.SCRIPT_GEN,
+                message=(
+                    f"Missing out-of-band human CLI approval receipt for proposal "
+                    f"'{proposal.proposal_id}'; run 'operating-hitl approve-diff' first"
+                ),
+                retryable=False,
+                details={"proposal_id": proposal.proposal_id},
+            )
+        expected_hash = _compute_receipt_sha256(
+            proposal_id=receipt.proposal_id,
+            target_rel_path=receipt.target_rel_path,
+            base_sha256=receipt.base_sha256,
+            approved_by=receipt.approved_by,
+            approval_channel=receipt.approval_channel,
+        )
+        if (
+            receipt.receipt_sha256 != expected_hash
+            or receipt.proposal_id != proposal.proposal_id
+            or receipt.target_rel_path != proposal.target_rel_path
+            or receipt.base_sha256 != proposal.base_sha256
+            or receipt.approved_by != human.reviewer_id
+        ):
+            raise OperatingError(
+                code=ErrorCode.E8003_TEMPLATE_DIFF_UNAPPROVED,
+                stage=PipelineStage.SCRIPT_GEN,
+                message=(
+                    f"Out-of-band human approval receipt mismatch for proposal "
+                    f"'{proposal.proposal_id}'"
+                ),
+                retryable=False,
+                details={"proposal_id": proposal.proposal_id},
+            )
+        return receipt
+
     def apply_approved_diff(
         self,
         *,
         proposal_id: str,
         decision: HumanDecision | Mapping[str, Any] | None,
+        require_human_receipt: bool = False,
     ) -> TemplateDiffProposal:
         """Apply a pending diff proposal ONLY after verified human approval and sha256 match."""
         human = coerce_human_decision(
@@ -242,6 +400,9 @@ class TemplateDiffManager:
                 retryable=False,
                 details={"proposal_id": proposal_id, "status": proposal.status},
             )
+
+        if require_human_receipt:
+            self._verify_human_receipt(proposal, human)
 
         _, target_path = self._resolve_prompts_target(proposal.target_rel_path)
         current_sha256 = _sha256_bytes(target_path.read_bytes())

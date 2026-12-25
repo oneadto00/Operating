@@ -253,11 +253,24 @@ def verify_repro_locks(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
             message="Dockerfile must never COPY or ADD .env into image layers",
             retryable=False,
         )
-    if base_image not in dockerfile_text or "uv sync --frozen" not in dockerfile_text:
+    required_dockerfile_tokens = (
+        base_image,
+        "uv sync --frozen",
+        "uv export --frozen",
+        "-c /tmp/uv-constraints.txt",
+        "TORCH_VERSION=",
+        "TORCHVISION_VERSION=",
+        "TORCHAUDIO_VERSION=",
+        "torch==${TORCH_VERSION}",
+        "torchvision==${TORCHVISION_VERSION}",
+        "torchaudio==${TORCHAUDIO_VERSION}",
+    )
+    missing_tokens = [tok for tok in required_dockerfile_tokens if tok not in dockerfile_text]
+    if missing_tokens:
         raise OperatingError(
             code=ErrorCode.E1003_MODEL_UNPINNED,
             stage=PipelineStage.TOPIC_LOAD,
-            message="Dockerfile must use locked base_image and 'uv sync --frozen'",
+            message=f"Dockerfile missing pinned reproducibility token(s): {missing_tokens}",
             retryable=False,
         )
 

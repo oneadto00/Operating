@@ -224,3 +224,130 @@ def test_template_diff_manager_path_guard_approval_lock_and_sha_conflict(tmp_pat
         manager.apply_approved_diff(proposal_id=stale_proposal.proposal_id, decision=human)
     assert exc_sha_conflict.value.code == ErrorCode.E8003_TEMPLATE_DIFF_UNAPPROVED
     assert template_file.read_text(encoding="utf-8") == "Concurrent external change\n"
+
+
+def test_template_diff_out_of_band_human_receipt_and_cli(tmp_path: Path) -> None:
+    from operating.core.hitl.cli import main as hitl_cli_main
+
+    prompts_dir = tmp_path / "prompts" / "course_script"
+    prompts_dir.mkdir(parents=True)
+    template_file = prompts_dir / "v1.0.0.j2"
+    template_file.write_text("V1 content\n", encoding="utf-8")
+
+    proposals_dir = tmp_path / "proposals"
+    manager = TemplateDiffManager(repo_root=tmp_path, proposals_dir=proposals_dir)
+    proposal = manager.propose_diff(
+        target_rel_path="prompts/course_script/v1.0.0.j2",
+        proposed_content="V1 content\nV2 improvement\n",
+        rationale="Out-of-band receipt verification",
+    )
+
+    # Without out-of-band human receipt, apply with require_human_receipt=True MUST fail (E8003).
+    human = HumanDecision(actor_role="human", reviewer_id="editor_zhang")
+    with pytest.raises(OperatingError) as exc_no_receipt:
+        manager.apply_approved_diff(
+            proposal_id=proposal.proposal_id,
+            decision=human,
+            require_human_receipt=True,
+        )
+    assert exc_no_receipt.value.code == ErrorCode.E8003_TEMPLATE_DIFF_UNAPPROVED
+    assert template_file.read_text(encoding="utf-8") == "V1 content\n"
+
+    # Human runs local CLI `operating-hitl approve-diff` to issue out-of-band approval receipt.
+    exit_code = hitl_cli_main(
+        [
+            "approve-diff",
+            "--proposal-id",
+            proposal.proposal_id,
+            "--reviewer",
+            "editor_zhang",
+            "--repo-root",
+            str(tmp_path),
+            "--proposals-dir",
+            str(proposals_dir),
+        ]
+    )
+    assert exit_code == 0
+
+    # Wrong reviewer must still be blocked even with a valid receipt for editor_zhang.
+    with pytest.raises(OperatingError) as exc_wrong_reviewer:
+        manager.apply_approved_diff(
+            proposal_id=proposal.proposal_id,
+            decision=HumanDecision(actor_role="human", reviewer_id="other_editor"),
+            require_human_receipt=True,
+        )
+    assert exc_wrong_reviewer.value.code == ErrorCode.E8003_TEMPLATE_DIFF_UNAPPROVED
+
+    # Matching human reviewer with out-of-band receipt succeeds.
+    applied = manager.apply_approved_diff(
+        proposal_id=proposal.proposal_id,
+        decision=human,
+        require_human_receipt=True,
+    )
+    assert applied.status == "approved_and_applied"
+    assert template_file.read_text(encoding="utf-8") == "V1 content\nV2 improvement\n"
+
+    # Also verify human CLI Gate 1 -> rendered -> Gate 3 lifecycle and error exit code.
+    gate_store = tmp_path / "hitl" / "gates.json"
+    assert (
+        hitl_cli_main(
+            [
+                "approve-topic",
+                "--task-id",
+                "cli-task-01",
+                "--topic-id",
+                "topic-01",
+                "--reviewer",
+                "editor_zhang",
+                "--gate-store",
+                str(gate_store),
+            ]
+        )
+        == 0
+    )
+    assert (
+        hitl_cli_main(
+            [
+                "mark-rendered",
+                "--task-id",
+                "cli-task-01",
+                "--gate-store",
+                str(gate_store),
+            ]
+        )
+        == 0
+    )
+    HITLGateController(storage_path=gate_store).approve_final_review("cli-task-01", human)
+    assert (
+        hitl_cli_main(
+            [
+                "record-publish",
+                "--task-id",
+                "cli-task-01",
+                "--reviewer",
+                "editor_zhang",
+                "--platform",
+                "douyin",
+                "--gate-store",
+                str(gate_store),
+            ]
+        )
+        == 0
+    )
+    # Re-approving an already applied proposal returns exit code 1 with structured error JSON.
+    assert (
+        hitl_cli_main(
+            [
+                "approve-diff",
+                "--proposal-id",
+                proposal.proposal_id,
+                "--reviewer",
+                "editor_zhang",
+                "--repo-root",
+                str(tmp_path),
+                "--proposals-dir",
+                str(proposals_dir),
+            ]
+        )
+        == 1
+    )

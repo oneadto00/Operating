@@ -97,7 +97,7 @@ uv run pyright src tests scripts run_batch.py
 ## 4. Docker 启动锁定版 ComfyUI 与独立批量生产
 
 ### 4.1 锁定清单说明
-- `docker/comfyui.lock.json`：锁定基础镜像 `python:3.11.15-slim-bookworm`、`uv 0.13.9`、ComfyUI `v0.50.0`（`908b255d84823bcd8449ce149bdd1ef3706a6490`）与 `ComfyUI-VideoHelperSuite`（`079c7abc852394afeec2f516696b13372e23fb35`），容器内固定安装 `ffmpeg` 与 `fonts-noto-cjk` 保障中文字幕渲染一致。
+- `docker/comfyui.lock.json`：锁定基础镜像 `python:3.11.15-slim-bookworm`、`uv 0.13.9`、ComfyUI `v0.50.0`（`908b255d84823bcd8449ce149bdd1ef3706a6490`）与 `ComfyUI-VideoHelperSuite`（`079c7abc852394afeec2f516696b13372e23fb35`）；`docker/Dockerfile` 额外锁定 PyTorch CPU 精确版本（`torch==2.7.1`、`torchvision==0.22.1`、`torchaudio==2.7.1`）并通过 `uv export --frozen` 约束文件保护 `uv.lock` 依赖不被覆盖，容器内固定安装 `ffmpeg` 与 `fonts-noto-cjk` 保障中文字幕渲染一致。
 - `docker/models.lock.json`：锁定 `workflows/course_short_v1_api.json` 引用的全部模型 ID 与单价，启动与校验前自动交叉比对。
 
 ### 4.2 构建并启动 ComfyUI 容器
@@ -151,19 +151,19 @@ MCP 服务通过 `stderr` 输出脱敏 JSON Lines 日志，`stdout` 仅承载 MC
 
 | 工具名 | 职责 | 安全约束 |
 |---|---|---|
-| `operating_preflight_check` | 检查环境变量配置布尔值、工作流静态校验、ComfyUI 健康与选题预检 | 仅返回 `bool`，零明文密钥 |
-| `operating_sync_approved_topics` | 通过官方限频飞书 API 拉取已批准选题生成 `BatchManifest` | 自动跳过未批准草稿 |
+| `operating_preflight_check` | 检查环境变量配置布尔值、工作流静态/在线校验、ComfyUI 健康与选题预检 | 仅返回 `bool`，零明文密钥；ComfyUI 在线时严格仅以 `/object_info` 校验 |
+| `operating_sync_approved_topics` | 通过官方限频飞书 API 拉取已批准选题生成 `BatchManifest` | 自动跳过未批准草稿；限制写入 `outputs/` 或 `tmp/` |
 | `operating_dispatch_batch` | 仅经 ComfyUI HTTP API 调度批产 | 默认 `dry_run=true` 防误扣费 |
 | `operating_evaluate_batch` | 汇总 `batch_summary.json`、`meta.json`、质检通过率、成本与驳回标签 | 只读聚合 |
-| `operating_record_human_review` | 记录人工终审结果（通过 / 驳回）及可选飞书回写 | 强制 `actor_role="human"`；驳回必选标准标签 |
+| `operating_record_human_review` | 记录人工终审结果（通过 / 驳回）及可选飞书回写 | 强制 `actor_role="human"`、禁止跳过 Gate 1；驳回必选标准标签 |
 | `operating_propose_template_diff` | 针对 `prompts/` 生成 unified diff 提案 | 绝对只读 `prompts/`，拒绝路径穿越 |
-| `operating_apply_approved_diff` | 合入待审批模板 diff | 仅人工审批且基线 `sha256` 一致时写入 |
+| `operating_apply_approved_diff` | 合入待审批模板 diff | 强制校验人工通过本地 CLI `operating-hitl approve-diff` 签发的带外回执与基线 `sha256` |
 
 ### 人在回路三关卡与模板迭代
-1. **选题批准**：仅 `approval_status="approved"` 且含人工审批人的选题可进入工作流。
+1. **选题批准**：仅 `approval_status="approved"` 且含人工审批人的选题可进入工作流（或由人工执行 `uv run operating-hitl approve-topic` 登记）。
 2. **成片终审**：每条发布包输出至 `outputs/<batch_id>/<task_id>/publish_package/`，由人工核验成片、封面、字幕、文案与 `meta.json`；驳回时必须附加标准 `RejectionReasonTag`（如 `SUBTITLE_SYNC`、`PACING_BORING` 等）写入反馈日志。
-3. **人工发布**：系统永久阻断自动发布（`E8002_AUTO_PUBLISH_FORBIDDEN`），终审通过后由人工上传至目标平台并登记。
-4. **模板/提示词优化**：代理根据驳回标签统计提出 `prompts/` unified diff 提案，经人工审批确认后方可合入。
+3. **人工发布**：系统永久阻断自动发布（`E8002_AUTO_PUBLISH_FORBIDDEN`），终审通过后由人工上传至目标平台并通过 `uv run operating-hitl record-publish` 登记。
+4. **模板/提示词优化**：代理根据驳回标签统计调用 `operating_propose_template_diff` 生成提案，人工审查后在本地终端执行 `uv run operating-hitl approve-diff --proposal-id <id> --reviewer <name>` 签发带外审批回执，方可由 `operating_apply_approved_diff` 合入。
 
 ---
 

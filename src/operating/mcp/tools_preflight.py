@@ -12,7 +12,7 @@ from operating.batch.planner import default_node_specs, node_specs_from_object_i
 from operating.clients.comfyui import ComfyUIClient
 from operating.config.errors import OperatingError
 from operating.config.redaction import redact_value, register_secrets
-from operating.config.settings import OperatingSettings, load_settings
+from operating.config.settings import OperatingSettings, load_runtime_settings
 from operating.core.compliance import ForbiddenWordChecker
 from operating.core.schemas import validate_approved_topic
 from operating.core.workflow import validate_workflow
@@ -43,7 +43,7 @@ def handle_preflight_check(
     ruleset_path: Path | None = None,
 ) -> dict[str, Any]:
     """Perform read-only environment, workflow, ComfyUI health, and optional topic preflight."""
-    active_settings = settings if settings is not None else load_settings()
+    active_settings = settings if settings is not None else load_runtime_settings()
     register_secrets(active_settings.all_secret_values())
 
     env_configured = _build_env_configured_map(active_settings)
@@ -81,10 +81,14 @@ def handle_preflight_check(
         if owns_client:
             client.close()
 
-    # Static workflow check (uses canonical CS* node specs merged with live specs if available).
-    specs = default_node_specs()
-    if live_specs:
-        specs.update(live_specs)
+    # When live ComfyUI /object_info is available, validate strictly against live specs only
+    # so missing CS* custom nodes are never masked by static defaults.
+    if live_specs is not None:
+        specs = live_specs
+        validation_source = "live_comfyui"
+    else:
+        specs = default_node_specs()
+        validation_source = "static_fallback"
 
     wf_file = Path(workflow_path)
     workflow_validation: dict[str, Any]
@@ -92,6 +96,7 @@ def handle_preflight_check(
         if not wf_file.is_file():
             workflow_validation = {
                 "passed": False,
+                "validation_source": validation_source,
                 "error_code": "E6001_WORKFLOW_INVALID",
                 "message": f"Workflow file not found: {wf_file}",
             }
@@ -99,15 +104,18 @@ def handle_preflight_check(
             raw_wf = json.loads(wf_file.read_text(encoding="utf-8"))
             report = validate_workflow(raw_wf, specs)
             workflow_validation = report.model_dump(mode="json")
+            workflow_validation["validation_source"] = validation_source
     except (OSError, json.JSONDecodeError) as exc:
         workflow_validation = {
             "passed": False,
+            "validation_source": validation_source,
             "error_code": "E6001_WORKFLOW_INVALID",
             "message": f"Invalid workflow JSON: {exc}",
         }
     except OperatingError as exc:
         workflow_validation = {
             "passed": False,
+            "validation_source": validation_source,
             "error": exc.to_dict(),
         }
 

@@ -5,6 +5,9 @@ FROM python:3.11.15-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_VERSION=0.13.9 \
+    TORCH_VERSION=2.7.1 \
+    TORCHVISION_VERSION=0.22.1 \
+    TORCHAUDIO_VERSION=2.7.1 \
     COMFYUI_DIR=/opt/comfyui \
     COMFYUI_EXTRA_ARGS="--cpu" \
     PATH="/app/.venv/bin:${PATH}" \
@@ -31,10 +34,11 @@ COPY prompts ./prompts
 COPY workflows ./workflows
 COPY docker/comfyui.lock.json docker/models.lock.json ./docker/
 
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev \
+    && uv export --frozen --no-dev --no-hashes --no-emit-project -o /tmp/uv-constraints.txt
 
 # Clone and checkout exact 40-char pinned commits for ComfyUI and declared custom nodes,
-# then install ComfyUI and custom-node runtime dependencies into the project venv.
+# then install pinned PyTorch CPU wheels and constrained ComfyUI/custom-node deps into venv.
 RUN python3 -c "\
 import json, pathlib, subprocess; \
 lock = json.loads(pathlib.Path('/app/docker/comfyui.lock.json').read_text(encoding='utf-8')); \
@@ -52,16 +56,21 @@ nodes_dir.mkdir(parents=True, exist_ok=True); \
 ]" \
     && uv pip install --python /app/.venv/bin/python --no-cache \
         --index-url https://download.pytorch.org/whl/cpu \
-        torch torchvision torchaudio \
+        "torch==${TORCH_VERSION}" \
+        "torchvision==${TORCHVISION_VERSION}" \
+        "torchaudio==${TORCHAUDIO_VERSION}" \
     && uv pip install --python /app/.venv/bin/python --no-cache \
         --extra-index-url https://download.pytorch.org/whl/cpu \
         --index-strategy unsafe-best-match \
+        -c /tmp/uv-constraints.txt \
         -r "${COMFYUI_DIR}/requirements.txt" \
     && for req in "${COMFYUI_DIR}"/custom_nodes/*/requirements.txt; do \
         if [ -f "$req" ]; then \
-            uv pip install --python /app/.venv/bin/python --no-cache -r "$req"; \
+            uv pip install --python /app/.venv/bin/python --no-cache \
+                -c /tmp/uv-constraints.txt -r "$req"; \
         fi; \
     done \
+    && rm -f /tmp/uv-constraints.txt \
     && ln -s /app/src/comfyui_course_shorts "${COMFYUI_DIR}/custom_nodes/comfyui_course_shorts" \
     && mkdir -p /app/outputs \
     && ln -s /app/outputs "${COMFYUI_DIR}/outputs"

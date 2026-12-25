@@ -17,6 +17,7 @@ dependencies = [
 
 [project.scripts]
 operating-batch = "operating.batch.cli:main"
+operating-hitl = "operating.core.hitl.cli:main"
 operating-mcp = "operating.mcp.server:main"
 
 [dependency-groups]

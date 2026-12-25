@@ -123,6 +123,14 @@ def test_dockerfile_compose_and_dockerignore_enforce_reproducibility_and_secret_
     assert ":latest" not in compose_text.lower()
     assert COPY_ENV_RE.search(dockerfile_text) is None
     assert "uv sync --frozen" in dockerfile_text
+    assert "uv export --frozen" in dockerfile_text
+    assert "-c /tmp/uv-constraints.txt" in dockerfile_text
+    assert "TORCH_VERSION=" in dockerfile_text
+    assert "TORCHVISION_VERSION=" in dockerfile_text
+    assert "TORCHAUDIO_VERSION=" in dockerfile_text
+    assert "torch==${TORCH_VERSION}" in dockerfile_text
+    assert "torchvision==${TORCHVISION_VERSION}" in dockerfile_text
+    assert "torchaudio==${TORCHAUDIO_VERSION}" in dockerfile_text
     assert "requirements.txt" in dockerfile_text
     assert "fonts-noto-cjk" in dockerfile_text
     assert "ffmpeg" in dockerfile_text

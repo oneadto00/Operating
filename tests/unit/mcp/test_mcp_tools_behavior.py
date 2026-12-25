@@ -25,7 +25,12 @@ from operating.clients.base import RetryPolicy
 from operating.clients.comfyui import ComfyUIClient
 from operating.clients.feishu import FeishuClient
 from operating.config.errors import ErrorCode, OperatingError
-from operating.core.hitl import RejectionTracker
+from operating.core.hitl import (
+    HITLGateController,
+    HumanDecision,
+    RejectionTracker,
+    TemplateDiffManager,
+)
 from operating.core.schemas import RejectionReasonTag
 from operating.mcp.server import create_mcp_server
 from operating.mcp.tools_eval import handle_evaluate_batch
@@ -68,12 +73,52 @@ def test_mcp_preflight_check_reports_booleans_and_zero_plaintext_secrets() -> No
     assert result["env_configured"]["ARK_API_KEY"] is True
     assert result["env_configured"]["FEISHU_APP_SECRET"] is True
     assert result["workflow_validation"]["passed"] is True
+    assert result["workflow_validation"]["validation_source"] == "static_fallback"
     assert result["comfyui_health"]["reachable"] is True
     assert result["topic_preflight"]["approved"] is True
 
     serialized = json.dumps(result, ensure_ascii=False)
     for secret in settings.all_secret_values():
         assert secret not in serialized
+
+
+def test_mcp_preflight_check_strictly_validates_against_live_object_info() -> None:
+    """When ComfyUI /object_info succeeds, missing CS* nodes MUST fail preflight (no masking)."""
+    settings = build_dummy_settings()
+
+    def _handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/system_stats":
+            return httpx.Response(200, json={"system": {"comfyui_version": "0.50.0"}})
+        if req.url.path == "/object_info":
+            return httpx.Response(
+                200,
+                json={
+                    "KSampler": {
+                        "input": {"required": {}},
+                        "output": ["LATENT"],
+                    }
+                },
+            )
+        return httpx.Response(404, json={})
+
+    with ComfyUIClient(
+        settings,
+        transport=httpx.MockTransport(_handler),
+        retry_policy=RetryPolicy(max_retries=0, base_delay_sec=0.0),
+        sleep_fn=lambda _: None,
+    ) as comfyui:
+        result = handle_preflight_check(
+            workflow_path=str(WORKFLOW_PATH),
+            settings=settings,
+            comfyui_client=comfyui,
+        )
+
+    assert result["comfyui_health"]["reachable"] is True
+    assert result["workflow_validation"]["passed"] is False
+    assert result["workflow_validation"]["validation_source"] == "live_comfyui"
+    assert (
+        result["workflow_validation"]["error"]["code"] == ErrorCode.E6002_NODE_NOT_REGISTERED.value
+    )
 
 
 def test_mcp_sync_approved_topics_and_dispatch_batch_dry_run_default(tmp_path: Path) -> None:
@@ -96,7 +141,19 @@ def test_mcp_sync_approved_topics_and_dispatch_batch_dry_run_default(tmp_path: P
             feishu_client=feishu,
             workflow_path=str(WORKFLOW_PATH),
             output_root=str(tmp_path / "outputs"),
+            allowed_output_root=tmp_path,
         )
+
+        # Path traversal escaping allowed_output_root must be rejected with E2002.
+        with pytest.raises(OperatingError) as exc_escape:
+            handle_sync_approved_topics(
+                batch_id="mcp-batch-escape",
+                output_manifest_path=str(tmp_path.parent / "escaped_manifest.json"),
+                settings=settings,
+                feishu_client=feishu,
+                allowed_output_root=tmp_path,
+            )
+        assert exc_escape.value.code == ErrorCode.E2002_SCHEMA_INVALID
     finally:
         feishu.close()
 
@@ -186,6 +243,27 @@ def test_mcp_hitl_review_and_template_diff_tools_enforce_human_gates(tmp_path: P
     settings = build_dummy_settings()
     gate_store = tmp_path / "hitl" / "gates.json"
     rej_log = tmp_path / "hitl" / "rejections.jsonl"
+    human = HumanDecision(actor_role="human", reviewer_id="editor_zhang")
+
+    # Task without Gate 1 approval / rendered state MUST NOT skip Gate 1 via MCP (E8001).
+    with pytest.raises(OperatingError) as exc_gate1_skip:
+        handle_record_human_review(
+            task_id="task-unapproved-skip",
+            reviewer_id="editor_zhang",
+            actor_role="human",
+            decision="approved_for_publish",
+            gate_store_path=gate_store,
+            rejection_log_path=rej_log,
+            outputs_root=tmp_path / "outputs",
+        )
+    assert exc_gate1_skip.value.code == ErrorCode.E8001_HITL_APPROVAL_REQUIRED
+
+    # Advance task-001 and task-002 legitimately through Gate 1 -> rendered_pending_review.
+    controller = HITLGateController(storage_path=gate_store)
+    for tid, topic_id in (("task-001", "topic-001"), ("task-002", "topic-002")):
+        controller.create_record(task_id=tid, topic_id=topic_id)
+        controller.approve_topic(tid, human)
+        controller.mark_rendered_pending_review(tid)
 
     # Agent blocked from recording final review (E8001).
     with pytest.raises(OperatingError) as exc_agent:
@@ -196,6 +274,7 @@ def test_mcp_hitl_review_and_template_diff_tools_enforce_human_gates(tmp_path: P
             decision="approved_for_publish",
             gate_store_path=gate_store,
             rejection_log_path=rej_log,
+            outputs_root=tmp_path / "outputs",
         )
     assert exc_agent.value.code == ErrorCode.E8001_HITL_APPROVAL_REQUIRED
 
@@ -210,6 +289,7 @@ def test_mcp_hitl_review_and_template_diff_tools_enforce_human_gates(tmp_path: P
             comment="Missing tag",
             gate_store_path=gate_store,
             rejection_log_path=rej_log,
+            outputs_root=tmp_path / "outputs",
         )
     assert exc_missing_tag.value.code == ErrorCode.E8004_REJECTION_TAG_REQUIRED
 
@@ -233,6 +313,7 @@ def test_mcp_hitl_review_and_template_diff_tools_enforce_human_gates(tmp_path: P
             feishu_client=feishu,
             gate_store_path=gate_store,
             rejection_log_path=rej_log,
+            outputs_root=tmp_path / "outputs",
         )
     finally:
         feishu.close()
@@ -249,6 +330,7 @@ def test_mcp_hitl_review_and_template_diff_tools_enforce_human_gates(tmp_path: P
             decision="auto_publish",
             gate_store_path=gate_store,
             rejection_log_path=rej_log,
+            outputs_root=tmp_path / "outputs",
         )
     assert exc_auto_pub.value.code == ErrorCode.E8002_AUTO_PUBLISH_FORBIDDEN
 
@@ -261,10 +343,11 @@ def test_mcp_hitl_review_and_template_diff_tools_enforce_human_gates(tmp_path: P
         comment="Looks good",
         gate_store_path=gate_store,
         rejection_log_path=rej_log,
+        outputs_root=tmp_path / "outputs",
     )
     assert approve_res["state"] == "final_approved"
 
-    # Template diff propose + agent block + human apply.
+    # Template diff propose + agent block + self-attested human block + out-of-band receipt apply.
     prompts_dir = tmp_path / "prompts" / "course_script"
     prompts_dir.mkdir(parents=True)
     tpl = prompts_dir / "v1.0.0.j2"
@@ -293,6 +376,23 @@ def test_mcp_hitl_review_and_template_diff_tools_enforce_human_gates(tmp_path: P
     assert exc_diff_agent.value.code == ErrorCode.E8003_TEMPLATE_DIFF_UNAPPROVED
     assert tpl.read_text(encoding="utf-8") == "Line A\n"
 
+    # Self-attested actor_role="human" via MCP WITHOUT out-of-band human receipt MUST fail!
+    with pytest.raises(OperatingError) as exc_self_attest:
+        handle_apply_approved_diff(
+            proposal_id=proposed["proposal_id"],
+            reviewer_id="editor_zhang",
+            actor_role="human",
+            repo_root=tmp_path,
+            proposals_dir=proposals_dir,
+        )
+    assert exc_self_attest.value.code == ErrorCode.E8003_TEMPLATE_DIFF_UNAPPROVED
+    assert tpl.read_text(encoding="utf-8") == "Line A\n"
+
+    # After out-of-band human approval receipt is recorded, MCP apply succeeds.
+    TemplateDiffManager(repo_root=tmp_path, proposals_dir=proposals_dir).approve_proposal(
+        proposal_id=proposed["proposal_id"],
+        decision=human,
+    )
     applied = handle_apply_approved_diff(
         proposal_id=proposed["proposal_id"],
         reviewer_id="editor_zhang",
@@ -394,6 +494,12 @@ def test_mcp_fastmcp_server_end_to_end_tool_dispatch_offline(tmp_path: Path) -> 
         assert len(proposal_files) == 1
         assert "pending_human_approval" in prop_text
         prop_id = proposal_files[0].stem
+
+        # Issue out-of-band human approval receipt before calling MCP apply tool.
+        TemplateDiffManager(repo_root=tmp_path, proposals_dir=proposals_dir).approve_proposal(
+            proposal_id=prop_id,
+            decision=HumanDecision(actor_role="human", reviewer_id="editor_zhang"),
+        )
 
         asyncio.run(
             server.call_tool(

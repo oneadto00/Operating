@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 from operating.clients.feishu import FeishuClient, FeishuReviewUpdate
 from operating.config.errors import ErrorCode, OperatingError, PipelineStage
 from operating.config.redaction import redact_value, register_secrets
-from operating.config.settings import OperatingSettings, load_settings
+from operating.config.settings import OperatingSettings, load_runtime_settings
 from operating.core.hitl import (
     ContentLifecycleState,
     HITLGateController,
@@ -16,11 +17,31 @@ from operating.core.hitl import (
     TemplateDiffManager,
     coerce_human_decision,
 )
+from operating.core.schemas import MetaRecord
+from operating.core.workflow import validate_publish_package
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_GATE_STORE = _REPO_ROOT / "outputs" / "hitl" / "gates.json"
 _DEFAULT_REJECTION_LOG = _REPO_ROOT / "outputs" / "hitl" / "rejections.jsonl"
 _DEFAULT_PROPOSALS_DIR = _REPO_ROOT / "outputs" / "proposals"
+_DEFAULT_OUTPUTS_ROOT = _REPO_ROOT / "outputs"
+
+
+def _find_validated_task_meta(task_id: str, outputs_root: Path) -> MetaRecord | None:
+    """Locate and validate a rendered publish_package for `task_id` under `outputs_root`."""
+    if not outputs_root.is_dir():
+        return None
+    for pkg_dir in sorted(outputs_root.glob(f"*/{task_id}/publish_package")):
+        try:
+            validate_publish_package(pkg_dir)
+            meta = MetaRecord.model_validate(
+                json.loads((pkg_dir / "meta.json").read_text(encoding="utf-8"))
+            )
+        except (OperatingError, OSError, ValueError):
+            continue
+        if meta.task_id == task_id:
+            return meta
+    return None
 
 
 def handle_record_human_review(
@@ -36,6 +57,7 @@ def handle_record_human_review(
     feishu_client: FeishuClient | None = None,
     gate_store_path: Path | None = None,
     rejection_log_path: Path | None = None,
+    outputs_root: Path | None = None,
 ) -> dict[str, Any]:
     """Record a verified human final-review decision with mandatory tags on rejection."""
     normalized_decision = decision.strip().lower()
@@ -66,10 +88,25 @@ def handle_record_human_review(
     )
 
     controller = HITLGateController(storage_path=gate_store_path or _DEFAULT_GATE_STORE)
+    active_outputs_root = outputs_root or _DEFAULT_OUTPUTS_ROOT
+    matched_meta = _find_validated_task_meta(task_id, active_outputs_root)
+
     if not controller.has_record(task_id):
+        # Never skip Gate 1 blindly: require a validated rendered publish package on disk.
+        if matched_meta is None:
+            raise OperatingError(
+                code=ErrorCode.E8001_HITL_APPROVAL_REQUIRED,
+                stage=PipelineStage.PUBLISH_PACKAGE,
+                message=(
+                    f"Task '{task_id}' has no HITL gate record in 'rendered_pending_review' "
+                    "and no validated rendered publish_package; Gate 1 approval cannot be skipped"
+                ),
+                retryable=False,
+                details={"task_id": task_id},
+            )
         controller.create_record(
             task_id=task_id,
-            topic_id=task_id,
+            topic_id=matched_meta.topic_id,
             initial_state=ContentLifecycleState.RENDERED_PENDING_REVIEW,
         )
 
@@ -90,12 +127,14 @@ def handle_record_human_review(
             reviewer_id=human.reviewer_id,
             tags=rejection_record.tags,
             comment=rejection_record.comment,
+            template_version=matched_meta.template_version if matched_meta else "v1.0.0",
+            prompt_version=matched_meta.prompt_version if matched_meta else "1.0.0",
             reviewed_at=rejection_record.reviewed_at,
         )
 
     feishu_synced = False
     if feishu_record_id:
-        active_settings = settings if settings is not None else load_settings()
+        active_settings = settings if settings is not None else load_runtime_settings()
         register_secrets(active_settings.all_secret_values())
         owns_client = False
         client = feishu_client
@@ -163,7 +202,7 @@ def handle_apply_approved_diff(
     repo_root: Path | None = None,
     proposals_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Apply a pending template diff proposal ONLY after verified human approval."""
+    """Apply a pending template diff ONLY with an out-of-band human CLI approval receipt."""
     manager = TemplateDiffManager(
         repo_root=repo_root or _REPO_ROOT,
         proposals_dir=proposals_dir or _DEFAULT_PROPOSALS_DIR,
@@ -171,5 +210,6 @@ def handle_apply_approved_diff(
     applied = manager.apply_approved_diff(
         proposal_id=proposal_id,
         decision={"actor_role": actor_role, "reviewer_id": reviewer_id},
+        require_human_receipt=True,
     )
     return redact_value(applied.model_dump(mode="json"))
