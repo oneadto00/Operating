@@ -26,6 +26,7 @@ dev = [
 packages = ["src/operating"]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-m 'not live'"
 markers = [
