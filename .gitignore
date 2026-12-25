@@ -1,0 +1,70 @@
+# ==============================================================================
+# Operating — 通用非私有忽略规则（Public / Non-Private Only）
+#
+# 约束：本文件仅允许包含通用环境、构建、缓存、媒体产出与编辑器标准规则。
+# 禁止写入个人路径、私有文档名、内部素材名、业务/课程专用标识。
+# 任何本地私有文件请写入 .git/info/exclude 或全局 ~/.gitignore_global。
+# ==============================================================================
+
+# --- Environment & Secrets ---
+.env
+.env.*
+!.env.example
+
+# --- Python & Packaging ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# --- Virtual Environments ---
+.venv/
+venv/
+ENV/
+env/
+
+# --- Test, Coverage, Lint & Typecheck Caches ---
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyright/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.tox/
+.nox/
+junit*.xml
+
+# --- Runtime Outputs, Logs & Temporary Media ---
+outputs/
+logs/
+*.log
+tmp/
+*.tmp
+
+# --- OS & Generic Editor Files ---
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

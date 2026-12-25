@@ -1,0 +1,54 @@
+[build-system]
+requires = ["hatchling>=1.26,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "operating"
+version = "0.1.0"
+description = "ComfyUI-based AI course short video batch production pipeline"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "jinja2>=3.1,<4",
+    "pydantic>=2.9,<3",
+    "pydantic-settings>=2.6,<3",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3,<9",
+    "pytest-cov>=6.0,<7",
+    "ruff>=0.8,<1",
+    "pyright>=1.1.390,<2",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/operating"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not live'"
+markers = [
+    "live: tests that hit real external APIs (opt-in only)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "T201"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["operating", "comfyui_course_shorts"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.pyright]
+typeCheckingMode = "basic"
+pythonVersion = "3.11"
+venvPath = "."
+venv = ".venv"
+include = ["src", "tests"]
+extraPaths = ["src"]
