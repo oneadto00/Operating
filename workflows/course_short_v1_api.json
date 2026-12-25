@@ -1,0 +1,116 @@
+{
+  "1": {
+    "class_type": "CSLoadApprovedTopic",
+    "inputs": {
+      "topic_json": "{}",
+      "task_id": "task-001",
+      "batch_id": "batch-001",
+      "output_root": "outputs"
+    }
+  },
+  "2": {
+    "class_type": "CSArkScriptGen",
+    "inputs": {
+      "topic": ["1", 0],
+      "meta_ctx": ["1", 1],
+      "model_id": "doubao-pro-32k-241215",
+      "prompt_version": "1.0.0",
+      "seed": 42,
+      "temperature": 0.2
+    }
+  },
+  "3": {
+    "class_type": "CSComplianceGate",
+    "inputs": {
+      "topic": ["1", 0],
+      "script": ["2", 0],
+      "meta_ctx": ["2", 1],
+      "ruleset_path": "prompts/compliance/v1.0.0.json"
+    }
+  },
+  "4": {
+    "class_type": "CSDoubaoTTS",
+    "inputs": {
+      "script": ["3", 0],
+      "meta_ctx": ["3", 2],
+      "model_id": "doubao-tts-v1-202501",
+      "voice_id": "zh_female_teaching_v1",
+      "seed": 42,
+      "speed": 1.0
+    }
+  },
+  "5": {
+    "class_type": "CSArkSeedream",
+    "inputs": {
+      "script": ["3", 0],
+      "meta_ctx": ["4", 2],
+      "model_id": "doubao-seedream-3-0-t2i-250415",
+      "seed": 42,
+      "width": 1080,
+      "height": 1920
+    }
+  },
+  "6": {
+    "class_type": "CSVolcVisualProcess",
+    "inputs": {
+      "image_path": ["5", 0],
+      "meta_ctx": ["5", 1],
+      "model_id": "volc-visual-enhance-v1-202501",
+      "operation": "enhance",
+      "seed": 42
+    }
+  },
+  "7": {
+    "class_type": "CSArkSeedance",
+    "inputs": {
+      "script": ["3", 0],
+      "reference_image_path": ["6", 0],
+      "meta_ctx": ["6", 1],
+      "model_id": "doubao-seedance-1-0-pro-250528",
+      "seed": 42,
+      "duration_sec": 5
+    }
+  },
+  "8": {
+    "class_type": "CSSubtitleGenerate",
+    "inputs": {
+      "subtitle_segments": ["4", 1],
+      "compliance_report": ["3", 1],
+      "meta_ctx": ["7", 1]
+    }
+  },
+  "9": {
+    "class_type": "CSFFmpegAssemble",
+    "inputs": {
+      "video_clip_path": ["7", 0],
+      "audio_path": ["4", 0],
+      "ass_path": ["8", 0],
+      "meta_ctx": ["8", 1],
+      "width": 1080,
+      "height": 1920,
+      "fps": 30,
+      "bgm_audio_path": ""
+    }
+  },
+  "10": {
+    "class_type": "CSQualityCheck",
+    "inputs": {
+      "video_path": ["9", 0],
+      "meta_ctx": ["9", 2],
+      "fail_on_qc_error": true
+    }
+  },
+  "11": {
+    "class_type": "CSBuildPublishPackage",
+    "inputs": {
+      "topic": ["1", 0],
+      "script": ["3", 0],
+      "compliance_report": ["3", 1],
+      "qc_report": ["10", 0],
+      "video_path": ["9", 0],
+      "cover_path": ["9", 1],
+      "ass_path": ["8", 0],
+      "meta_ctx": ["10", 1]
+    }
+  }
+}
