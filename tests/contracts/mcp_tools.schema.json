@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://operating.local/contracts/mcp_tools.schema.json",
+  "title": "Operating Antigravity MCP Tool Whitelist Contract",
+  "description": "Exact set of 7 permitted MCP tools. Auto-publish, auto-login, direct rendering, and workflow mutation tools are strictly forbidden.",
+  "contract_version": "1.0.0",
+  "forbidden_tool_patterns": [
+    "publish_to_platform",
+    "auto_publish",
+    "auto_login",
+    "render_direct",
+    "mutate_workflow",
+    "override_model"
+  ],
+  "tools": [
+    {
+      "name": "operating_preflight_check",
+      "purpose": "Read-only preflight: env configured booleans (zero secrets), workflow static check, ComfyUI health.",
+      "required_args": ["workflow_path"],
+      "optional_args": ["topic_json"]
+    },
+    {
+      "name": "operating_sync_approved_topics",
+      "purpose": "Fetch human-approved topics via official rate-limited Feishu API and emit validated BatchManifest.",
+      "required_args": ["batch_id", "output_manifest_path"],
+      "optional_args": ["limit", "batch_seed"]
+    },
+    {
+      "name": "operating_dispatch_batch",
+      "purpose": "Dispatch validated BatchManifest ONLY via ComfyUI HTTP API (defaults to dry_run=true).",
+      "required_args": ["manifest_path"],
+      "optional_args": ["dry_run", "resume", "rerun_failed", "max_concurrency"]
+    },
+    {
+      "name": "operating_evaluate_batch",
+      "purpose": "Aggregate batch_summary.json, meta.json, QC pass rates, cost CNY, and rejection tags.",
+      "required_args": ["batch_dir"],
+      "optional_args": ["rejection_log_path"]
+    },
+    {
+      "name": "operating_record_human_review",
+      "purpose": "Record human final review decision (approved_for_publish / rejected with mandatory tags) and optional Feishu sync.",
+      "required_args": ["task_id", "reviewer_id", "actor_role", "decision"],
+      "optional_args": ["rejection_tags", "comment", "feishu_record_id"]
+    },
+    {
+      "name": "operating_propose_template_diff",
+      "purpose": "Generate unified diff proposal for a file under prompts/ without mutating it.",
+      "required_args": ["target_rel_path", "proposed_content", "rationale"],
+      "optional_args": ["related_rejection_tags"]
+    },
+    {
+      "name": "operating_apply_approved_diff",
+      "purpose": "Apply a pending template diff proposal ONLY after verified human approval and matching base sha256.",
+      "required_args": ["proposal_id", "reviewer_id", "actor_role"],
+      "optional_args": []
+    }
+  ]
+}
