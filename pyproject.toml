@@ -23,7 +23,7 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/operating"]
+packages = ["src/operating", "src/comfyui_course_shorts"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
