@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from operating.clients.feishu import FeishuClient
 from operating.config.errors import ErrorCode, OperatingError
 from operating.core.hitl import RejectionTracker
 from operating.core.schemas import RejectionReasonTag
+from operating.mcp.server import create_mcp_server
 from operating.mcp.tools_eval import handle_evaluate_batch
 from operating.mcp.tools_hitl import (
     handle_apply_approved_diff,
@@ -78,12 +80,13 @@ def test_mcp_sync_approved_topics_and_dispatch_batch_dry_run_default(tmp_path: P
     settings = build_dummy_settings()
     manifest_path = tmp_path / "synced_manifest.json"
 
-    with FeishuClient(
+    feishu = FeishuClient(
         settings,
         transport=create_feishu_mock_transport(),
         retry_policy=RetryPolicy(max_retries=0, base_delay_sec=0.0),
         sleep_fn=lambda _: None,
-    ) as feishu:
+    )
+    try:
         sync_result = handle_sync_approved_topics(
             batch_id="mcp-batch-001",
             output_manifest_path=str(manifest_path),
@@ -94,6 +97,8 @@ def test_mcp_sync_approved_topics_and_dispatch_batch_dry_run_default(tmp_path: P
             workflow_path=str(WORKFLOW_PATH),
             output_root=str(tmp_path / "outputs"),
         )
+    finally:
+        feishu.close()
 
     assert manifest_path.is_file()
     assert sync_result["approved_count"] == 2
@@ -209,12 +214,13 @@ def test_mcp_hitl_review_and_template_diff_tools_enforce_human_gates(tmp_path: P
     assert exc_missing_tag.value.code == ErrorCode.E8004_REJECTION_TAG_REQUIRED
 
     # Human rejection with valid tag + Feishu sync succeeds cleanly.
-    with FeishuClient(
+    feishu = FeishuClient(
         settings,
         transport=create_feishu_mock_transport(),
         retry_policy=RetryPolicy(max_retries=0, base_delay_sec=0.0),
         sleep_fn=lambda _: None,
-    ) as feishu:
+    )
+    try:
         rej_res = handle_record_human_review(
             task_id="task-001",
             reviewer_id="editor_zhang",
@@ -228,9 +234,35 @@ def test_mcp_hitl_review_and_template_diff_tools_enforce_human_gates(tmp_path: P
             gate_store_path=gate_store,
             rejection_log_path=rej_log,
         )
+    finally:
+        feishu.close()
     assert rej_res["state"] == "rejected"
     assert rej_res["feishu_synced"] is True
     assert rej_res["rejection_tags"] == ["PACING_BORING"]
+
+    # Auto-publish decision is permanently forbidden (E8002).
+    with pytest.raises(OperatingError) as exc_auto_pub:
+        handle_record_human_review(
+            task_id="task-002",
+            reviewer_id="editor_zhang",
+            actor_role="human",
+            decision="auto_publish",
+            gate_store_path=gate_store,
+            rejection_log_path=rej_log,
+        )
+    assert exc_auto_pub.value.code == ErrorCode.E8002_AUTO_PUBLISH_FORBIDDEN
+
+    # Human approval for publish transitions to final_approved.
+    approve_res = handle_record_human_review(
+        task_id="task-002",
+        reviewer_id="editor_zhang",
+        actor_role="human",
+        decision="approved_for_publish",
+        comment="Looks good",
+        gate_store_path=gate_store,
+        rejection_log_path=rej_log,
+    )
+    assert approve_res["state"] == "final_approved"
 
     # Template diff propose + agent block + human apply.
     prompts_dir = tmp_path / "prompts" / "course_script"
@@ -270,3 +302,110 @@ def test_mcp_hitl_review_and_template_diff_tools_enforce_human_gates(tmp_path: P
     )
     assert applied["status"] == "approved_and_applied"
     assert tpl.read_text(encoding="utf-8") == "Line A\nLine B\n"
+
+
+def test_mcp_fastmcp_server_end_to_end_tool_dispatch_offline(tmp_path: Path) -> None:
+    settings = build_dummy_settings()
+    prompts_dir = tmp_path / "prompts" / "course_script"
+    prompts_dir.mkdir(parents=True)
+    tpl = prompts_dir / "v1.0.0.j2"
+    tpl.write_text("Base prompt\n", encoding="utf-8")
+
+    manifest_path = tmp_path / "mcp_manifest.json"
+    proposals_dir = tmp_path / "proposals"
+    gate_store = tmp_path / "hitl" / "gates.json"
+    rej_log = tmp_path / "hitl" / "rejections.jsonl"
+
+    feishu = FeishuClient(
+        settings,
+        transport=create_feishu_mock_transport(),
+        retry_policy=RetryPolicy(max_retries=0, base_delay_sec=0.0),
+        sleep_fn=lambda _: None,
+    )
+    comfyui = ComfyUIClient(
+        settings,
+        transport=_create_mock_comfyui_transport(),
+        retry_policy=RetryPolicy(max_retries=0, base_delay_sec=0.0),
+        sleep_fn=lambda _: None,
+    )
+    try:
+        server = create_mcp_server(
+            settings=settings,
+            comfyui_client=comfyui,
+            feishu_client=feishu,
+            repo_root=tmp_path,
+            proposals_dir=proposals_dir,
+            rejection_log_path=rej_log,
+            gate_store_path=gate_store,
+        )
+
+        # Call each of the 7 registered FastMCP tools through the MCP protocol interface.
+        asyncio.run(
+            server.call_tool("operating_preflight_check", {"workflow_path": str(WORKFLOW_PATH)})
+        )
+        asyncio.run(
+            server.call_tool(
+                "operating_sync_approved_topics",
+                {"batch_id": "srv-batch-001", "output_manifest_path": str(manifest_path)},
+            )
+        )
+        # Re-point output_root inside manifest to tmp_path so tests stay isolated.
+        synced = json.loads(manifest_path.read_text(encoding="utf-8"))
+        synced["output_root"] = str(tmp_path / "outputs")
+        synced["workflow_path"] = str(WORKFLOW_PATH)
+        manifest_path.write_text(json.dumps(synced, ensure_ascii=False), encoding="utf-8")
+
+        asyncio.run(
+            server.call_tool(
+                "operating_dispatch_batch",
+                {"manifest_path": str(manifest_path), "dry_run": False},
+            )
+        )
+        asyncio.run(
+            server.call_tool(
+                "operating_evaluate_batch",
+                {"batch_dir": str(tmp_path / "outputs" / "srv-batch-001")},
+            )
+        )
+        asyncio.run(
+            server.call_tool(
+                "operating_record_human_review",
+                {
+                    "task_id": "task-001-topic-001",
+                    "reviewer_id": "editor_zhang",
+                    "actor_role": "human",
+                    "decision": "approved_for_publish",
+                },
+            )
+        )
+        prop_res = asyncio.run(
+            server.call_tool(
+                "operating_propose_template_diff",
+                {
+                    "target_rel_path": "prompts/course_script/v1.0.0.j2",
+                    "proposed_content": "Base prompt\nRefined CTA\n",
+                    "rationale": "Refine CTA wording",
+                },
+            )
+        )
+        # Extract proposal_id from FastMCP structured or text response.
+        prop_text = str(prop_res)
+        proposal_files = list(proposals_dir.glob("prop-*.json"))
+        assert len(proposal_files) == 1
+        assert "pending_human_approval" in prop_text
+        prop_id = proposal_files[0].stem
+
+        asyncio.run(
+            server.call_tool(
+                "operating_apply_approved_diff",
+                {
+                    "proposal_id": prop_id,
+                    "reviewer_id": "editor_zhang",
+                    "actor_role": "human",
+                },
+            )
+        )
+        assert tpl.read_text(encoding="utf-8") == "Base prompt\nRefined CTA\n"
+    finally:
+        feishu.close()
+        comfyui.close()
