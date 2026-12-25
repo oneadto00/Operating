@@ -1,0 +1,13 @@
+[
+  "ffmpeg",
+  "-y",
+  "-ss",
+  "1.000",
+  "-i",
+  "outputs/task_001/final.mp4",
+  "-frames:v",
+  "1",
+  "-q:v",
+  "2",
+  "outputs/task_001/cover.png"
+]
