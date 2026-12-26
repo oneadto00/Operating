@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Operating Studio · AI 课程短视频工作流</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">OP</div>
+      <div>
+        <h1>Operating Studio</h1>
+        <p class="subtitle">选题 → 参数化脚本 → AI分镜 → 免费配音字幕 → 成片质检</p>
+      </div>
+    </div>
+
+    <nav class="nav-tabs" role="tablist">
+      <button class="nav-tab active" data-tab="single">单条精编工作台</button>
+      <button class="nav-tab" data-tab="batch">批量流水线（日产 Demo）</button>
+      <button class="nav-tab" data-tab="history">历史成片库 <span id="historyCount" class="pill-count">0</span></button>
+    </nav>
+
+    <div class="topbar-actions">
+      <label class="offline-toggle" title="无需申请 API Key，使用本地渲染卡片与音频立即体验完整流程并输出真实可播放 MP4">
+        <input type="checkbox" id="offlineDemoToggle" />
+        <span>离线免 Key 体验模式</span>
+      </label>
+    </div>
+  </header>
+
+  <div class="pipeline-strip" id="pipelineStrip">
+    <div class="step-pill" data-stage="config"><span>1</span>配置 API</div>
+    <div class="step-arrow">→</div>
+    <div class="step-pill" data-stage="script"><span>2</span>生成与审改脚本</div>
+    <div class="step-arrow">→</div>
+    <div class="step-pill" data-stage="tts"><span>3</span>逐镜配音</div>
+    <div class="step-arrow">→</div>
+    <div class="step-pill" data-stage="image"><span>4</span>分镜生图/视频</div>
+    <div class="step-arrow">→</div>
+    <div class="step-pill" data-stage="assemble"><span>5</span>字幕烧录合成</div>
+    <div class="step-arrow">→</div>
+    <div class="step-pill" data-stage="done"><span>6</span>质检与发布包</div>
+  </div>
+
+  <div class="layout">
+    <!-- Left Sidebar: API & Model Config -->
+    <aside class="sidebar">
+      <section class="card">
+        <div class="card-header">
+          <h2>🔑 API 与模型配置</h2>
+          <span id="envKeyBadge" class="badge badge-muted hidden">.env 已配置</span>
+        </div>
+
+        <div class="field">
+          <label for="providerSelect">AI 供应商预设（仅需 1 个 Key）</label>
+          <select id="providerSelect"></select>
+          <p id="providerNotes" class="hint"></p>
+          <div id="providerLinks" class="link-row"></div>
+        </div>
+
+        <div class="field" id="apiKeyGroup">
+          <label for="apiKeyInput">API Key</label>
+          <div class="input-with-btn">
+            <input id="apiKeyInput" type="password" placeholder="粘贴你的 API Key（仅存于当前浏览器会话）" autocomplete="off" />
+            <button id="toggleKeyBtn" type="button" class="btn btn-ghost btn-sm">显示</button>
+          </div>
+          <div class="action-row">
+            <button id="testConnBtn" type="button" class="btn btn-secondary btn-sm">⚡ 测试连通性</button>
+            <span id="connStatus" class="conn-status"></span>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="baseUrlInput">API Base URL</label>
+          <input id="baseUrlInput" type="text" placeholder="https://ark.cn-beijing.volces.com/api/v3" />
+        </div>
+
+        <div class="field">
+          <label for="llmModelInput">脚本大模型 ID（方舟支持直接填模型 ID 或 ep-xxxx）</label>
+          <input id="llmModelInput" type="text" list="llmModelList" />
+          <datalist id="llmModelList"></datalist>
+        </div>
+
+        <div class="field">
+          <label for="imageModelInput">分镜生图模型 ID（Seedream / Kolors / FLUX）</label>
+          <input id="imageModelInput" type="text" list="imageModelList" />
+          <datalist id="imageModelList"></datalist>
+        </div>
+
+        <div class="field">
+          <label for="visualModeSelect">画面合成方式</label>
+          <select id="visualModeSelect">
+            <option value="ken_burns">多镜 AI 生图 + 平滑动态运镜（极速 · 低成本推荐）</option>
+            <option value="seedance">Seedance 图生视频（火山方舟动态视频 · 耗时稍长）</option>
+          </select>
+        </div>
+
+        <div class="field hidden" id="videoModelField">
+          <label for="videoModelInput">Seedance 视频模型 ID</label>
+          <input id="videoModelInput" type="text" list="videoModelList" />
+          <datalist id="videoModelList"></datalist>
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="ttsEngineSelect">配音引擎（免 Key）</label>
+            <select id="ttsEngineSelect">
+              <option value="edge">Edge-TTS 神经语音（免费）</option>
+              <option value="macos">系统本地语音（离线）</option>
+              <option value="offline">静音演示音轨</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="seedInput">复现 Seed</label>
+            <input id="seedInput" type="number" min="0" value="42" />
+          </div>
+        </div>
+
+        <div class="field" id="ttsVoiceField">
+          <label for="ttsVoiceSelect">主播音色</label>
+          <select id="ttsVoiceSelect"></select>
+        </div>
+      </section>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="workspace">
+      <!-- TAB 1: Single Video Studio -->
+      <div id="tab-single" class="tab-panel active">
+        <section class="card">
+          <div class="card-header">
+            <h2>1. 选题与参数化模板</h2>
+            <div class="quick-chips" id="sampleTopicChips"></div>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="topicTitle">短视频选题标题 *</label>
+              <input id="topicTitle" type="text" value="3步用Python把日常重复工作自动化" placeholder="输入课程短视频选题" />
+            </div>
+            <div class="field">
+              <label for="topicAudience">目标受众</label>
+              <input id="topicAudience" type="text" value="零基础职场新人与大学生" />
+            </div>
+          </div>
+
+          <div class="grid-3">
+            <div class="field col-span-2">
+              <label for="topicStyle">统一视觉风格（控制全片分镜一致性）</label>
+              <input id="topicStyle" type="text" value="现代科技感扁平插画，蓝紫霓虹渐变光效，干净极简" />
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label for="topicDuration">目标时长(秒)</label>
+                <input id="topicDuration" type="number" min="10" max="90" value="25" />
+              </div>
+              <div class="field">
+                <label for="topicScenes">分镜数</label>
+                <input id="topicScenes" type="number" min="2" max="8" value="4" />
+              </div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="topicPoints">课程核心卖点 / 权威事实（每行一条，用于约束脚本不乱编）</label>
+            <textarea id="topicPoints" rows="3">无需复杂环境配置，一个脚本搞定批量处理
+真实办公表格与文件自动整理案例
+学会这套思路每天节省1小时机械劳动</textarea>
+          </div>
+
+          <div class="btn-bar">
+            <button id="genScriptBtn" type="button" class="btn btn-primary">① 生成分镜脚本（先审核微调）</button>
+            <button id="oneClickBtn" type="button" class="btn btn-accent">⚡ 一键从选题直出成片</button>
+          </div>
+        </section>
+
+        <!-- Step 2: Editable Script Review -->
+        <section class="card hidden" id="scriptCard">
+          <div class="card-header">
+            <div>
+              <h2>2. 分镜脚本审核与在线编辑（人在回路）</h2>
+              <p class="hint">可直接修改任意分镜的口播词或画面 Prompt，确认无误后再触发出图与成片合成。</p>
+            </div>
+            <div id="complianceBadge" class="badge badge-success">广告法合规检测通过</div>
+          </div>
+
+          <div id="forbiddenAlert" class="alert alert-warn hidden"></div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="scriptTitleInput">成片标题</label>
+              <input id="scriptTitleInput" type="text" />
+            </div>
+            <div class="field">
+              <label for="scriptHookInput">前3秒开场钩子</label>
+              <input id="scriptHookInput" type="text" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="scriptCaptionInput">发布配文与话题标签</label>
+            <textarea id="scriptCaptionInput" rows="2"></textarea>
+          </div>
+
+          <div class="scenes-header">
+            <h3>分镜列表</h3>
+            <button id="addSceneBtn" type="button" class="btn btn-ghost btn-sm">+ 新增分镜</button>
+          </div>
+          <div id="scenesEditor" class="scenes-list"></div>
+
+          <div class="btn-bar">
+            <button id="produceFromScriptBtn" type="button" class="btn btn-primary">② 确认脚本，开始合成视频</button>
+            <span id="scriptMetricBadge" class="hint"></span>
+          </div>
+        </section>
+
+        <!-- Step 3: Live Progress, Storyboard Gallery & Video Output -->
+        <section class="card hidden" id="resultCard">
+          <div class="card-header">
+            <h2>3. 生产进度与成片预览</h2>
+            <span id="runIdBadge" class="badge badge-muted"></span>
+          </div>
+
+          <div id="progressBox" class="progress-box">
+            <div class="progress-meta">
+              <span id="progressMessage">等待开始...</span>
+              <strong id="progressPercent">0%</strong>
+            </div>
+            <div class="progress-track">
+              <div id="progressFill" class="progress-fill" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div id="errorBanner" class="alert alert-error hidden"></div>
+
+          <div id="liveGalleryWrap" class="hidden">
+            <h3 class="section-sub">实时分镜画廊（9:16 关键帧）</h3>
+            <div id="liveGallery" class="scene-gallery"></div>
+          </div>
+
+          <div id="finalOutputGrid" class="output-grid hidden">
+            <div class="video-panel">
+              <video id="resultVideo" controls playsinline preload="metadata"></video>
+              <div class="download-row" id="downloadRow"></div>
+            </div>
+
+            <div class="metrics-panel">
+              <div class="kpi-row" id="kpiRow"></div>
+
+              <h3 class="section-sub">四维自动质检（ffprobe 实测）</h3>
+              <div id="qcList" class="qc-list"></div>
+
+              <h3 class="section-sub">步骤耗时与成本透明账单</h3>
+              <div class="table-wrap">
+                <table class="metrics-table">
+                  <thead>
+                    <tr>
+                      <th>阶段</th>
+                      <th>模型 / 引擎</th>
+                      <th>耗时</th>
+                      <th>预估费用</th>
+                    </tr>
+                  </thead>
+                  <tbody id="stepsTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- TAB 2: Batch Production -->
+      <div id="tab-batch" class="tab-panel">
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2>📦 批量流水线（日产 20–50 条演示）</h2>
+              <p class="hint">同一个模板与参数配置，批量导入多条选题连续自动出片，自动汇总通过率与总成本。</p>
+            </div>
+            <div class="action-row">
+              <button id="loadSampleBatchBtn" type="button" class="btn btn-secondary btn-sm">载入3条示例选题</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="batchJsonInput">批量选题 JSON 数组（可自由增删条目）</label>
+            <textarea id="batchJsonInput" rows="12" class="code-area"></textarea>
+          </div>
+
+          <div class="btn-bar">
+            <button id="startBatchBtn" type="button" class="btn btn-primary">▶ 开始批量生产</button>
+            <span id="batchStatusText" class="hint"></span>
+          </div>
+
+          <div id="batchResultsList" class="batch-list"></div>
+        </section>
+      </div>
+
+      <!-- TAB 3: History Library -->
+      <div id="tab-history" class="tab-panel">
+        <section class="card">
+          <div class="card-header">
+            <h2>🎬 历史成片库（outputs/）</h2>
+            <button id="refreshHistoryBtn" type="button" class="btn btn-secondary btn-sm">刷新列表</button>
+          </div>
+          <div id="historyGrid" class="history-grid"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

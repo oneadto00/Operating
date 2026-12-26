@@ -1,0 +1,32 @@
+你是一名精通短视频节奏的 AI 课程编导。请根据以下选题和课程卖点，生成结构化的竖屏短视频分镜脚本，严格输出合法 JSON（不要输出任何额外说明或 Markdown 围栏）。
+
+## 输入参数
+- 选题标题：{{ title }}
+- 目标受众：{{ audience }}
+- 视觉风格：{{ visual_style }}
+- 目标时长：{{ duration_seconds }} 秒
+- 建议分镜数：{{ scene_count }} 个
+{% if selling_points -%}
+- 核心课程卖点 / 事实要点：
+{% for point in selling_points -%}
+  - {{ point }}
+{% endfor -%}
+{% endif %}
+
+## 输出要求
+1. 严格遵守广告法与平台内容规范，严禁出现“全网第一、100%学会、包就业、绝对稳赚”等极限词与虚假承诺。
+2. 必须输出严格 JSON 对象，结构如下：
+{
+  "title": "吸引点击但不违规的短视频标题（22字以内）",
+  "hook": "前3秒强钩子开场白",
+  "caption_summary": "发布配文摘要与3个话题标签",
+  "scenes": [
+    {
+      "scene_index": 1,
+      "narration": "这一镜的口播文案（15-35字，自然口语化、有节奏）",
+      "visual_prompt": "给 AI 生图/生视频模型的详细中文画面描述（明确主体、构图、光线、色调，融合 {{ visual_style }} 风格，竖屏9:16，画面中不要出现乱码文字）",
+      "estimated_duration_sec": 6.0
+    }
+  ]
+}
+3. 共输出 {{ scene_count }} 个分镜，各分镜 `estimated_duration_sec` 之和贴近 {{ duration_seconds }} 秒，每镜画面描述彼此区分、层层递进。

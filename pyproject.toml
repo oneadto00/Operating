@@ -4,21 +4,24 @@ build-backend = "hatchling.build"
 
 [project]
 name = "operating"
-version = "0.1.0"
-description = "ComfyUI-based AI course short video batch production pipeline"
+version = "0.2.0"
+description = "Lightweight Python + Web Studio workflow for AI course short video production"
 requires-python = ">=3.11,<3.13"
 dependencies = [
+    "edge-tts>=7.0,<8",
+    "fastapi>=0.115,<1",
     "httpx>=0.28,<1",
     "jinja2>=3.1,<4",
-    "mcp>=1.2,<2",
+    "pillow>=11.0,<13",
     "pydantic>=2.9,<3",
     "pydantic-settings>=2.6,<3",
+    "python-dotenv>=1.0,<2",
+    "uvicorn>=0.34,<1",
 ]
 
 [project.scripts]
-operating-batch = "operating.batch.cli:main"
-operating-hitl = "operating.core.hitl.cli:main"
-operating-mcp = "operating.mcp.server:main"
+operating-web = "operating.web.server:main"
+operating-batch = "operating.pipeline:cli_main"
 
 [dependency-groups]
 dev = [
@@ -29,14 +32,14 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/operating", "src/comfyui_course_shorts"]
+packages = ["src/operating"]
 
 [tool.pytest.ini_options]
-pythonpath = ["."]
+pythonpath = ["src", "."]
 testpaths = ["tests"]
 addopts = "-m 'not live'"
 markers = [
-    "live: tests that hit real external APIs (opt-in only)",
+    "live: tests that call real external APIs (opt-in only)",
 ]
 
 [tool.ruff]
@@ -48,15 +51,17 @@ src = ["src"]
 select = ["E", "F", "I", "UP", "B", "SIM", "T201"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["operating", "comfyui_course_shorts"]
+known-first-party = ["operating"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
+"app.py" = ["T201"]
+"run_batch.py" = ["T201"]
 
 [tool.pyright]
 typeCheckingMode = "basic"
 pythonVersion = "3.11"
 venvPath = "."
 venv = ".venv"
-include = ["src", "tests"]
+include = ["src", "tests", "app.py", "run_batch.py"]
 extraPaths = ["src"]

@@ -1,23 +1,16 @@
 #!/usr/bin/env python3
-"""Standalone batch production entrypoint with zero AI agent or MCP dependency."""
+"""Standalone CLI script to batch-produce AI course short videos from JSON/CSV topics."""
 
 from __future__ import annotations
 
 import sys
-from collections.abc import Sequence
 from pathlib import Path
 
+SRC_DIR = Path(__file__).resolve().parent / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Delegate directly to operating.batch.cli.main without any AI agent dependency."""
-    src_dir = Path(__file__).resolve().parent / "src"
-    if str(src_dir) not in sys.path:
-        sys.path.insert(0, str(src_dir))
-
-    from operating.batch.cli import main as batch_main
-
-    return batch_main(argv)
-
+from operating.pipeline import cli_main  # noqa: E402
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(cli_main())
