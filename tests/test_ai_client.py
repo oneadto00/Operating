@@ -11,6 +11,8 @@ import pytest
 from PIL import Image
 
 from operating.ai_client import AIClientError, UnifiedAIClient
+from operating.config import PROVIDER_PRESETS, estimate_model_cost
+from operating.offline_demo import build_offline_script, render_offline_scene_image
 from operating.prompts import PromptLibrary
 from operating.schemas import CourseScript, RuntimeAPIConfig, SceneItem, TopicInput
 
@@ -185,11 +187,23 @@ def test_forbidden_word_scanner() -> None:
         title="全网第一的AI课程",
         hook="3天包就业，100%学会！",
         caption_summary="测试",
-        scenes=[
-            SceneItem(scene_index=1, narration="正常讲解内容。", visual_prompt="简洁画面")
-        ],
+        scenes=[SceneItem(scene_index=1, narration="正常讲解内容。", visual_prompt="简洁画面")],
     )
     hits = prompts.scan_forbidden_words(bad_script)
     assert "全网第一" in hits
     assert "包就业" in hits
     assert "100%学会" in hits
+
+
+def test_unified_pricing_and_offline_demo_module() -> None:
+    assert PROVIDER_PRESETS["ark"]["supports_video"] is True
+    assert PROVIDER_PRESETS["siliconflow"]["supports_video"] is False
+    assert estimate_model_cost("image", "doubao-seedream-3-0-t2i-250415") == 0.08
+    assert estimate_model_cost("image", "Kwai-Kolors/Kolors") == 0.0
+    assert estimate_model_cost("video", "doubao-seedance-1-0-pro-250528", 5.0) == 2.5
+
+    topic = TopicInput(title="离线演示单元测试", scene_count=3)
+    script = build_offline_script(topic)
+    assert len(script.scenes) == 3
+    png = render_offline_scene_image(1, 3, script.title, script.scenes[0].visual_prompt)
+    assert png.startswith(b"\x89PNG")

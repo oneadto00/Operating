@@ -72,13 +72,14 @@ uv run python run_batch.py --topics samples/batch_topics.json --provider ark
 ├── samples/batch_topics.json  # 示例批量选题
 ├── outputs/                   # 每次生成的完整发布包（video.mp4 / cover.png / subtitles.ass & .srt / copy.txt / meta.json / scenes/）
 ├── src/operating/
-│   ├── config.py              # 供应商预设、.env 加载与密钥脱敏
+│   ├── config.py              # 供应商预设与单价表、.env 加载与密钥脱敏
 │   ├── schemas.py             # Pydantic v2 数据模型
 │   ├── prompts.py             # Jinja2 模板渲染与合规词检查
 │   ├── ai_client.py           # 统一 LLM / 生图(Seedream, Kolors) / Seedance 客户端
+│   ├── offline_demo.py        # 离线免 Key 演示脚本与本地 9:16 分镜卡片生成
 │   ├── tts.py                 # 免费免 Key Edge-TTS + 本地离线语音兜底
 │   ├── media.py               # ASS/SRT 导出、Pillow 中文字幕渲染、FFmpeg 多镜合成与 ffprobe 4D 质检
-│   ├── pipeline.py            # 纯 Python 端到端工作流引擎
+│   ├── pipeline.py            # 纯 Python 端到端工作流引擎与批量 CLI
 │   └── web/                   # FastAPI 后端（SSE 实时流）与单页 Studio 前端
 └── tests/                     # 离线单测、API Mock 与真实 FFmpeg 端到端测试
 ```

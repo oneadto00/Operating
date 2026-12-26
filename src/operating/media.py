@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 from collections.abc import Sequence
+from io import BytesIO
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -19,7 +20,8 @@ VIDEO_HEIGHT = 1280
 VIDEO_FPS = 25
 
 
-def _load_cjk_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+def load_cjk_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    """Load the first available CJK system font, falling back to Pillow default."""
     candidates = [
         "/System/Library/Fonts/STHeiti Medium.ttc",
         "/System/Library/Fonts/Hiragino Sans GB.ttc",
@@ -112,8 +114,9 @@ def build_srt_text(cues: Sequence[SubtitleCue]) -> str:
     return "\n".join(blocks)
 
 
-def _wrap_text_lines(text: str, max_chars: int = 13) -> list[str]:
-    clean = text.strip()
+def wrap_text_lines(text: str, max_chars: int = 13) -> list[str]:
+    """Collapse whitespace and wrap text into fixed-width character chunks."""
+    clean = " ".join(text.split())
     if len(clean) <= max_chars:
         return [clean]
     return [clean[i : i + max_chars] for i in range(0, len(clean), max_chars)]
@@ -123,7 +126,7 @@ def render_badge_overlay_png(out_path: Path, ai_disclosure: str) -> Path:
     """Render a subtle translucent top-right AI disclosure pill as RGBA PNG."""
     canvas = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas, "RGBA")
-    font = _load_cjk_font(20)
+    font = load_cjk_font(20)
     bbox = draw.textbbox((0, 0), ai_disclosure, font=font)
     tw = bbox[2] - bbox[0]
     th = bbox[3] - bbox[1]
@@ -148,8 +151,8 @@ def render_caption_overlay_png(out_path: Path, text: str) -> Path:
     """Render crisp Chinese subtitle caption pill as RGBA PNG (no libass required)."""
     canvas = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas, "RGBA")
-    font = _load_cjk_font(38)
-    lines = _wrap_text_lines(text, max_chars=13)[:3]
+    font = load_cjk_font(38)
+    lines = wrap_text_lines(text, max_chars=13)[:3]
 
     line_sizes: list[tuple[int, int]] = []
     for line in lines:
@@ -189,8 +192,6 @@ def render_caption_overlay_png(out_path: Path, text: str) -> Path:
 
 def prepare_cover_fit_image(src_bytes: bytes, dst_path: Path) -> Path:
     """Center-crop and resize any generated image cleanly into 9:16 portrait canvas."""
-    from io import BytesIO
-
     with Image.open(BytesIO(src_bytes)) as raw:
         img = raw.convert("RGB")
         target_w, target_h = VIDEO_WIDTH * 2, VIDEO_HEIGHT * 2
@@ -225,9 +226,7 @@ def render_scene_clip_from_image(
 ) -> Path:
     """Turn one portrait scene image into a smooth Ken Burns animated MP4 clip."""
     frames = max(VIDEO_FPS, round(duration_sec * VIDEO_FPS))
-    zoom_expr = (
-        f"1.0+0.10*on/{frames}" if scene_index % 2 == 1 else f"1.10-0.10*on/{frames}"
-    )
+    zoom_expr = f"1.0+0.10*on/{frames}" if scene_index % 2 == 1 else f"1.10-0.10*on/{frames}"
 
     vf = (
         f"zoompan=z='{zoom_expr}':"

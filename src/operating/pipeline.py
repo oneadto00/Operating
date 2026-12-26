@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import shutil
 import sys
 import time
 import uuid
@@ -144,211 +145,202 @@ class WorkflowPipeline:
 
         emit("init", 5, f"创建任务 {run_id}，准备生成 {total_scenes} 个分镜...")
 
-        with UnifiedAIClient(resolved) as client:
-            for idx, scene in enumerate(script.scenes, start=1):
-                base_pct = 8 + int(((idx - 1) / max(1, total_scenes)) * 68)
+        try:
+            with UnifiedAIClient(resolved) as client:
+                for idx, scene in enumerate(script.scenes, start=1):
+                    base_pct = 8 + int(((idx - 1) / max(1, total_scenes)) * 68)
 
-                # 2a. Scene voiceover (zero-API-key Edge-TTS or local fallback)
-                emit("tts", base_pct, f"正在为第 {idx}/{total_scenes} 镜配音...")
-                tts_started = time.monotonic()
-                audio_wav = work_dir / f"scene_{idx:02d}.wav"
-                tts_engine = "offline" if resolved.offline_demo else resolved.tts_engine
-                spoken_dur, total_wav_dur, used_tts = synthesize_scene_audio(
-                    scene.narration,
-                    audio_wav,
-                    engine=tts_engine,
-                    voice=resolved.tts_voice,
-                    estimated_duration_sec=scene.estimated_duration_sec,
-                    pause_after_sec=0.25,
-                )
-                tts_ms = max(1, int((time.monotonic() - tts_started) * 1000))
-                scene_audios.append(audio_wav)
-
-                cues = build_cues_for_scene(
-                    scene.narration,
-                    start_offset_sec=timeline_cursor,
-                    spoken_duration_sec=spoken_dur,
-                    start_index=cue_index,
-                )
-                all_cues.extend(cues)
-                cue_index += len(cues)
-                timeline_cursor += total_wav_dur
-
-                steps.append(
-                    StepMetric(
-                        step=f"分镜 {idx} 配音",
-                        model=used_tts,
-                        duration_ms=tts_ms,
-                        cost_cny=0.0,
-                        detail=f"语音 {spoken_dur:.1f}s",
+                    # 2a. Scene voiceover (zero-API-key Edge-TTS or local fallback)
+                    emit("tts", base_pct, f"正在为第 {idx}/{total_scenes} 镜配音...")
+                    tts_started = time.monotonic()
+                    audio_wav = work_dir / f"scene_{idx:02d}.wav"
+                    tts_engine = "offline" if resolved.offline_demo else resolved.tts_engine
+                    spoken_dur, total_wav_dur, used_tts = synthesize_scene_audio(
+                        scene.narration,
+                        audio_wav,
+                        engine=tts_engine,
+                        voice=resolved.tts_voice,
+                        estimated_duration_sec=scene.estimated_duration_sec,
+                        pause_after_sec=0.25,
                     )
-                )
+                    tts_ms = max(1, int((time.monotonic() - tts_started) * 1000))
+                    scene_audios.append(audio_wav)
 
-                # 2b. Scene visual image
-                emit(
-                    "image",
-                    base_pct + int(32 / max(1, total_scenes)),
-                    f"正在生成第 {idx}/{total_scenes} 镜画面...",
-                )
-                visual_prompt = self.prompts.render_visual_prompt(
-                    scene.visual_prompt,
-                    topic.visual_style,
-                )
-                img_bytes, img_ms, img_cost = client.generate_image(
-                    prompt=visual_prompt,
-                    scene_index=idx,
-                    total_scenes=total_scenes,
-                    title=script.title,
-                    seed=resolved.seed + idx,
-                )
-                scene_img_path = scenes_dir / f"scene_{idx:02d}.png"
-                prepare_cover_fit_image(img_bytes, scene_img_path)
-                rel_img_url = f"/outputs/{run_id}/scenes/scene_{idx:02d}.png"
-                scene_image_urls.append(rel_img_url)
+                    cues = build_cues_for_scene(
+                        scene.narration,
+                        start_offset_sec=timeline_cursor,
+                        spoken_duration_sec=spoken_dur,
+                        start_index=cue_index,
+                    )
+                    all_cues.extend(cues)
+                    cue_index += len(cues)
+                    timeline_cursor += total_wav_dur
 
-                steps.append(
-                    StepMetric(
-                        step=f"分镜 {idx} 生图",
-                        model="offline-card" if resolved.offline_demo else resolved.image_model,
-                        duration_ms=img_ms,
-                        cost_cny=img_cost,
-                        detail="9:16 竖屏关键帧",
-                    )
-                )
-                emit(
-                    "scene_image_ready",
-                    base_pct + int(50 / max(1, total_scenes)),
-                    f"第 {idx}/{total_scenes} 镜画面已生成",
-                    {"scene_index": idx, "image_url": rel_img_url},
-                )
-
-                # 2c. Optional Seedance image-to-video OR smooth Ken Burns clip
-                clip_path = work_dir / f"clip_{idx:02d}.mp4"
-                if (
-                    resolved.visual_mode == "seedance"
-                    and not resolved.offline_demo
-                    and resolved.provider == "ark"
-                    and resolved.video_model
-                ):
-                    emit(
-                        "video_gen",
-                        base_pct + int(60 / max(1, total_scenes)),
-                        f"正在调用 Seedance 生成第 {idx}/{total_scenes} 镜动态视频...",
-                    )
-                    raw_vid_bytes, vid_ms, vid_cost = client.generate_video_seedance(
-                        prompt=visual_prompt,
-                        reference_image_bytes=scene_img_path.read_bytes(),
-                        duration_sec=5,
-                        seed=resolved.seed + idx,
-                    )
-                    raw_vid_path = work_dir / f"seedance_{idx:02d}.mp4"
-                    raw_vid_path.write_bytes(raw_vid_bytes)
-                    normalize_scene_video_clip(
-                        raw_vid_path,
-                        clip_path,
-                        duration_sec=total_wav_dur,
-                        scene_index=idx,
-                    )
                     steps.append(
                         StepMetric(
-                            step=f"分镜 {idx} 图生视频",
-                            model=resolved.video_model,
-                            duration_ms=vid_ms,
-                            cost_cny=vid_cost,
-                            detail="Seedance 9:16 动效",
+                            step=f"分镜 {idx} 配音",
+                            model=used_tts,
+                            duration_ms=tts_ms,
+                            cost_cny=0.0,
+                            detail=f"语音 {spoken_dur:.1f}s",
                         )
                     )
-                else:
-                    render_scene_clip_from_image(
-                        scene_img_path,
-                        clip_path,
-                        duration_sec=total_wav_dur,
-                        scene_index=idx,
+
+                    # 2b. Scene visual image
+                    emit(
+                        "image",
+                        base_pct + int(32 / max(1, total_scenes)),
+                        f"正在生成第 {idx}/{total_scenes} 镜画面...",
                     )
-                scene_clips.append(clip_path)
+                    visual_prompt = self.prompts.render_visual_prompt(
+                        scene.visual_prompt,
+                        topic.visual_style,
+                    )
+                    img_bytes, img_ms, img_cost = client.generate_image(
+                        prompt=visual_prompt,
+                        scene_index=idx,
+                        total_scenes=total_scenes,
+                        title=script.title,
+                        seed=resolved.seed + idx,
+                    )
+                    scene_img_path = scenes_dir / f"scene_{idx:02d}.png"
+                    prepare_cover_fit_image(img_bytes, scene_img_path)
+                    rel_img_url = f"/outputs/{run_id}/scenes/scene_{idx:02d}.png"
+                    scene_image_urls.append(rel_img_url)
 
-        # 3. Export ASS + SRT + publish copy
-        emit("subtitles", 80, "正在导出 ASS/SRT 字幕与发布文案...")
-        ass_path = run_dir / "subtitles.ass"
-        srt_path = run_dir / "subtitles.srt"
-        copy_path = run_dir / "copy.txt"
-        ass_path.write_text(build_ass_text(all_cues, AI_DISCLOSURE_TEXT), encoding="utf-8")
-        srt_path.write_text(build_srt_text(all_cues), encoding="utf-8")
-        copy_path.write_text(
-            f"标题：{script.title}\n\n"
-            f"开场钩子：{script.hook}\n\n"
-            f"发布配文：{script.caption_summary}\n\n"
-            f"合规声明：{AI_DISCLOSURE_TEXT}\n",
-            encoding="utf-8",
-        )
+                    steps.append(
+                        StepMetric(
+                            step=f"分镜 {idx} 生图",
+                            model="offline-card" if resolved.offline_demo else resolved.image_model,
+                            duration_ms=img_ms,
+                            cost_cny=img_cost,
+                            detail="9:16 竖屏关键帧",
+                        )
+                    )
+                    emit(
+                        "scene_image_ready",
+                        base_pct + int(50 / max(1, total_scenes)),
+                        f"第 {idx}/{total_scenes} 镜画面已生成",
+                        {"scene_index": idx, "image_url": rel_img_url},
+                    )
 
-        # 4. Assemble multi-scene MP4 with burned captions + loudness normalization
-        emit("assemble", 86, "正在通过 FFmpeg 合成多镜成片与烧录中文字幕...")
-        asm_started = time.monotonic()
-        video_path = run_dir / "video.mp4"
-        cover_path = run_dir / "cover.png"
-        assemble_final_video(
-            scene_clips=scene_clips,
-            scene_audios=scene_audios,
-            cues=all_cues,
-            ai_disclosure=AI_DISCLOSURE_TEXT,
-            work_dir=work_dir,
-            out_video=video_path,
-            out_cover=cover_path,
-        )
-        asm_ms = max(1, int((time.monotonic() - asm_started) * 1000))
-        steps.append(
-            StepMetric(
-                step="FFmpeg 合成与字幕烧录",
-                model="local-ffmpeg",
-                duration_ms=asm_ms,
-                cost_cny=0.0,
-                detail=f"{total_scenes} 镜无缝拼接 + EBU R128 响度归一化",
+                    # 2c. Optional Seedance image-to-video OR smooth Ken Burns clip
+                    clip_path = work_dir / f"clip_{idx:02d}.mp4"
+                    if (
+                        resolved.visual_mode == "seedance"
+                        and not resolved.offline_demo
+                        and resolved.provider == "ark"
+                        and resolved.video_model
+                    ):
+                        emit(
+                            "video_gen",
+                            base_pct + int(60 / max(1, total_scenes)),
+                            f"正在调用 Seedance 生成第 {idx}/{total_scenes} 镜动态视频...",
+                        )
+                        raw_vid_bytes, vid_ms, vid_cost = client.generate_video_seedance(
+                            prompt=visual_prompt,
+                            reference_image_bytes=scene_img_path.read_bytes(),
+                            duration_sec=5,
+                            seed=resolved.seed + idx,
+                        )
+                        raw_vid_path = work_dir / f"seedance_{idx:02d}.mp4"
+                        raw_vid_path.write_bytes(raw_vid_bytes)
+                        normalize_scene_video_clip(
+                            raw_vid_path,
+                            clip_path,
+                            duration_sec=total_wav_dur,
+                            scene_index=idx,
+                        )
+                        steps.append(
+                            StepMetric(
+                                step=f"分镜 {idx} 图生视频",
+                                model=resolved.video_model,
+                                duration_ms=vid_ms,
+                                cost_cny=vid_cost,
+                                detail="Seedance 9:16 动效",
+                            )
+                        )
+                    else:
+                        render_scene_clip_from_image(
+                            scene_img_path,
+                            clip_path,
+                            duration_sec=total_wav_dur,
+                            scene_index=idx,
+                        )
+                    scene_clips.append(clip_path)
+
+            # 3. Export ASS + SRT + publish copy
+            emit("subtitles", 80, "正在导出 ASS/SRT 字幕与发布文案...")
+            ass_path = run_dir / "subtitles.ass"
+            srt_path = run_dir / "subtitles.srt"
+            copy_path = run_dir / "copy.txt"
+            ass_path.write_text(build_ass_text(all_cues, AI_DISCLOSURE_TEXT), encoding="utf-8")
+            srt_path.write_text(build_srt_text(all_cues), encoding="utf-8")
+            copy_path.write_text(
+                f"标题：{script.title}\n\n"
+                f"开场钩子：{script.hook}\n\n"
+                f"发布配文：{script.caption_summary}\n\n"
+                f"合规声明：{AI_DISCLOSURE_TEXT}\n",
+                encoding="utf-8",
             )
-        )
 
-        # 5. Four-dimensional ffprobe QC
-        emit("qc", 95, "正在执行 ffprobe 四维成片质检...")
-        duration_sec, qc_report = run_video_qc(video_path)
+            # 4. Assemble multi-scene MP4 with burned captions + loudness normalization
+            emit("assemble", 86, "正在通过 FFmpeg 合成多镜成片与烧录中文字幕...")
+            asm_started = time.monotonic()
+            video_path = run_dir / "video.mp4"
+            cover_path = run_dir / "cover.png"
+            assemble_final_video(
+                scene_clips=scene_clips,
+                scene_audios=scene_audios,
+                cues=all_cues,
+                ai_disclosure=AI_DISCLOSURE_TEXT,
+                work_dir=work_dir,
+                out_video=video_path,
+                out_cover=cover_path,
+            )
+            asm_ms = max(1, int((time.monotonic() - asm_started) * 1000))
+            steps.append(
+                StepMetric(
+                    step="FFmpeg 合成与字幕烧录",
+                    model="local-ffmpeg",
+                    duration_ms=asm_ms,
+                    cost_cny=0.0,
+                    detail=f"{total_scenes} 镜无缝拼接 + EBU R128 响度归一化",
+                )
+            )
 
-        total_duration_ms = max(1, int((time.monotonic() - started) * 1000))
-        total_cost_cny = round(sum(s.cost_cny for s in steps), 5)
+            # 5. Four-dimensional ffprobe QC
+            emit("qc", 95, "正在执行 ffprobe 四维成片质检...")
+            duration_sec, qc_report = run_video_qc(video_path)
 
-        result = VideoResult(
-            run_id=run_id,
-            created_at=datetime.now(tz=UTC).isoformat(),
-            status="completed",
-            topic=topic,
-            script=script,
-            config_summary=resolved.safe_summary(),
-            video_url=f"/outputs/{run_id}/video.mp4",
-            cover_url=f"/outputs/{run_id}/cover.png",
-            ass_url=f"/outputs/{run_id}/subtitles.ass",
-            srt_url=f"/outputs/{run_id}/subtitles.srt",
-            copy_url=f"/outputs/{run_id}/copy.txt",
-            meta_url=f"/outputs/{run_id}/meta.json",
-            scene_images=scene_image_urls,
-            duration_sec=duration_sec,
-            total_cost_cny=total_cost_cny,
-            total_duration_ms=total_duration_ms,
-            steps=steps,
-            qc=qc_report,
-            ai_disclosure=AI_DISCLOSURE_TEXT,
-        )
+            total_duration_ms = max(1, int((time.monotonic() - started) * 1000))
+            total_cost_cny = round(sum(s.cost_cny for s in steps), 5)
 
-        meta_path = run_dir / "meta.json"
-        meta_path.write_text(result.model_dump_json(indent=2), encoding="utf-8")
+            result = VideoResult(
+                run_id=run_id,
+                created_at=datetime.now(tz=UTC).isoformat(),
+                topic=topic,
+                script=script,
+                config_summary=resolved.safe_summary(),
+                video_url=f"/outputs/{run_id}/video.mp4",
+                cover_url=f"/outputs/{run_id}/cover.png",
+                ass_url=f"/outputs/{run_id}/subtitles.ass",
+                srt_url=f"/outputs/{run_id}/subtitles.srt",
+                copy_url=f"/outputs/{run_id}/copy.txt",
+                meta_url=f"/outputs/{run_id}/meta.json",
+                scene_images=scene_image_urls,
+                duration_sec=duration_sec,
+                total_cost_cny=total_cost_cny,
+                total_duration_ms=total_duration_ms,
+                steps=steps,
+                qc=qc_report,
+                ai_disclosure=AI_DISCLOSURE_TEXT,
+            )
 
-        # Clean intermediate temp clips to keep outputs tidy
-        for tmp in work_dir.glob("*"):
-            if tmp.is_file():
-                tmp.unlink(missing_ok=True)
-        overlays_dir = work_dir / "overlays"
-        if overlays_dir.is_dir():
-            for png in overlays_dir.glob("*.png"):
-                png.unlink(missing_ok=True)
-            overlays_dir.rmdir()
-        work_dir.rmdir()
+            meta_path = run_dir / "meta.json"
+            meta_path.write_text(result.model_dump_json(indent=2), encoding="utf-8")
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
         emit("done", 100, "成片合成与质检完成！", {"result": result.model_dump()})
         return result
@@ -386,7 +378,9 @@ class WorkflowPipeline:
         results: list[VideoResult] = []
         for meta_file in sorted(self.output_root.glob("*/meta.json"), reverse=True):
             try:
-                results.append(VideoResult.model_validate_json(meta_file.read_text(encoding="utf-8")))
+                results.append(
+                    VideoResult.model_validate_json(meta_file.read_text(encoding="utf-8"))
+                )
             except Exception:
                 continue
             if len(results) >= limit:

@@ -139,7 +139,6 @@ class VideoResult(BaseModel):
 
     run_id: str
     created_at: str
-    status: Literal["completed", "failed"] = "completed"
     topic: TopicInput
     script: CourseScript
     config_summary: dict[str, object]
@@ -156,4 +155,3 @@ class VideoResult(BaseModel):
     steps: list[StepMetric] = Field(default_factory=list)
     qc: QCReport
     ai_disclosure: str = "本视频由AI辅助生成，内容仅供参考"
-    error: str | None = None

@@ -4,12 +4,20 @@ const state = {
   presets: {},
   envKeys: {},
   sampleTopics: [],
-  currentScript: null,
   currentScriptMetric: null,
   busy: false,
 };
 
 const $ = (id) => document.getElementById(id);
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 function getRuntimeConfig() {
   const provider = $("providerSelect").value;
@@ -156,7 +164,6 @@ function fillTopicForm(topic) {
 }
 
 function renderScriptEditor(script, metric) {
-  state.currentScript = script;
   state.currentScriptMetric = metric || null;
   $("scriptCard").classList.remove("hidden");
   $("scriptTitleInput").value = script.title || "";
@@ -258,7 +265,7 @@ function appendSceneThumb(sceneIndex, imageUrl) {
   $("liveGalleryWrap").classList.remove("hidden");
   const card = document.createElement("div");
   card.className = "scene-thumb";
-  card.innerHTML = `<img src="${imageUrl}" alt="Scene ${sceneIndex}" /><span>分镜 ${String(sceneIndex).padStart(2, "0")}</span>`;
+  card.innerHTML = `<img src="${escapeHtml(imageUrl)}" alt="Scene ${Number(sceneIndex)}" /><span>分镜 ${String(sceneIndex).padStart(2, "0")}</span>`;
   $("liveGallery").appendChild(card);
 }
 
@@ -288,7 +295,7 @@ function renderFinalResult(result) {
     ["元数据 JSON", result.meta_url],
   ];
   $("downloadRow").innerHTML = downloads
-    .map(([label, href]) => `<a href="${href}" target="_blank" download>${label}</a>`)
+    .map(([label, href]) => `<a href="${escapeHtml(href)}" target="_blank" download>${escapeHtml(label)}</a>`)
     .join("");
 
   $("kpiRow").innerHTML = `
@@ -311,8 +318,8 @@ function renderFinalResult(result) {
       (c) => `
       <div class="qc-item">
         <div>
-          <strong>${c.name}</strong>
-          <div class="hint" style="margin:0">${c.value}</div>
+          <strong>${escapeHtml(c.name)}</strong>
+          <div class="hint" style="margin:0">${escapeHtml(c.value)}</div>
         </div>
         <span class="${c.passed ? "qc-pass" : "qc-fail"}">${c.passed ? "PASS" : "WARN"}</span>
       </div>
@@ -324,8 +331,8 @@ function renderFinalResult(result) {
     .map(
       (s) => `
       <tr>
-        <td>${s.step}</td>
-        <td><code>${s.model}</code></td>
+        <td>${escapeHtml(s.step)}</td>
+        <td><code>${escapeHtml(s.model)}</code></td>
         <td>${(s.duration_ms / 1000).toFixed(2)}s</td>
         <td>¥${Number(s.cost_cny).toFixed(4)}</td>
       </tr>
@@ -412,39 +419,44 @@ async function runProduceFlow(scriptOrNull) {
   }
 }
 
+function renderHistory(items) {
+  const list = items || [];
+  $("historyCount").textContent = String(list.length);
+  const grid = $("historyGrid");
+  if (list.length === 0) {
+    grid.innerHTML = `<p class="hint">暂无历史成片，去「单条精编工作台」生成你的第一条视频吧！</p>`;
+    return;
+  }
+  grid.innerHTML = "";
+  list.forEach((item) => {
+    const title = item.script?.title || item.topic?.title || item.run_id;
+    const card = document.createElement("div");
+    card.className = "history-card";
+    card.innerHTML = `
+      <img src="${escapeHtml(item.cover_url)}" alt="${escapeHtml(title)}" />
+      <div class="history-card-body">
+        <div class="history-card-title">${escapeHtml(title)}</div>
+        <div class="history-card-meta">${Number(item.duration_sec).toFixed(1)}s · ¥${Number(item.total_cost_cny).toFixed(3)} · QC ${item.qc?.passed ? "PASS" : "WARN"}</div>
+        <div class="action-row">
+          <button type="button" class="btn btn-secondary btn-sm play-history-btn">播放预览</button>
+          <a href="${escapeHtml(item.video_url)}" class="link-pill" target="_blank" download>下载 MP4</a>
+        </div>
+      </div>
+    `;
+    card.querySelector(".play-history-btn").addEventListener("click", () => {
+      switchTab("single");
+      resetResultView();
+      renderFinalResult(item);
+    });
+    grid.appendChild(card);
+  });
+}
+
 async function refreshHistory() {
   try {
     const resp = await fetch("/api/history");
     const data = await resp.json();
-    const items = data.items || [];
-    $("historyCount").textContent = String(items.length);
-    const grid = $("historyGrid");
-    if (items.length === 0) {
-      grid.innerHTML = `<p class="hint">暂无历史成片，去「单条精编工作台」生成你的第一条视频吧！</p>`;
-      return;
-    }
-    grid.innerHTML = "";
-    items.forEach((item) => {
-      const card = document.createElement("div");
-      card.className = "history-card";
-      card.innerHTML = `
-        <img src="${item.cover_url}" alt="${item.script?.title || item.run_id}" />
-        <div class="history-card-body">
-          <div class="history-card-title">${item.script?.title || item.topic?.title || item.run_id}</div>
-          <div class="history-card-meta">${Number(item.duration_sec).toFixed(1)}s · ¥${Number(item.total_cost_cny).toFixed(3)} · QC ${item.qc?.passed ? "PASS" : "WARN"}</div>
-          <div class="action-row">
-            <button type="button" class="btn btn-secondary btn-sm play-history-btn">播放预览</button>
-            <a href="${item.video_url}" class="link-pill" target="_blank" download>下载 MP4</a>
-          </div>
-        </div>
-      `;
-      card.querySelector(".play-history-btn").addEventListener("click", () => {
-        switchTab("single");
-        resetResultView();
-        renderFinalResult(item);
-      });
-      grid.appendChild(card);
-    });
+    renderHistory(data.items || []);
   } catch {
     // ignore transient load error
   }
@@ -487,7 +499,7 @@ async function init() {
   });
   voiceSel.value = data.default_tts_voice || "zh-CN-XiaoxiaoNeural";
 
-  // Populate sample topic chips & batch textarea
+  // Populate sample topic chips, default form from first sample, & batch textarea
   const chips = $("sampleTopicChips");
   state.sampleTopics.forEach((topic, idx) => {
     const btn = document.createElement("button");
@@ -497,11 +509,13 @@ async function init() {
     btn.addEventListener("click", () => fillTopicForm(topic));
     chips.appendChild(btn);
   });
+  if (state.sampleTopics.length > 0) {
+    fillTopicForm(state.sampleTopics[0]);
+  }
   $("batchJsonInput").value = JSON.stringify(state.sampleTopics, null, 2);
 
-  // History initial count
-  $("historyCount").textContent = String((data.history || []).length);
-  refreshHistory();
+  // Render initial history directly from bootstrap payload (avoids duplicate /api/history fetch)
+  renderHistory(data.history || []);
   setPipelineStage("config");
 
   // Bind UI events
@@ -618,7 +632,7 @@ async function init() {
       row.className = "batch-row";
       row.innerHTML = `
         <div>
-          <strong>#${idx + 1} ${t.title || "未命名选题"}</strong>
+          <strong>#${idx + 1} ${escapeHtml(t.title || "未命名选题")}</strong>
           <div class="hint batch-msg" style="margin:2px 0 0">排队中...</div>
         </div>
         <div class="batch-actions"><span class="badge badge-muted">等待</span></div>
@@ -642,7 +656,7 @@ async function init() {
             const res = ev.result;
             row.querySelector(".batch-msg").textContent = `完成 · ${Number(res.duration_sec).toFixed(1)}s · 成本 ¥${Number(res.total_cost_cny).toFixed(3)} · QC ${res.qc?.passed ? "PASS" : "WARN"}`;
             const act = row.querySelector(".batch-actions");
-            act.innerHTML = `<button type="button" class="btn btn-secondary btn-sm">播放</button> <a class="link-pill" href="${res.video_url}" target="_blank" download>下载 MP4</a>`;
+            act.innerHTML = `<button type="button" class="btn btn-secondary btn-sm">播放</button> <a class="link-pill" href="${escapeHtml(res.video_url)}" target="_blank" download>下载 MP4</a>`;
             act.querySelector("button").addEventListener("click", () => {
               switchTab("single");
               resetResultView();

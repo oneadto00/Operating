@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from operating.media import build_ass_text, build_srt_text
 from operating.pipeline import WorkflowPipeline
 from operating.schemas import RuntimeAPIConfig, SubtitleCue, TopicInput
@@ -80,3 +82,45 @@ def test_offline_workflow_produces_real_playable_mp4(tmp_path: Path) -> None:
     assert "should-never-appear-in-meta-123456" not in meta_text
     meta_obj = json.loads(meta_text)
     assert "api_key" not in meta_obj["config_summary"]
+    assert not (run_dir / "_work").exists()
+
+
+def test_list_history_ignores_legacy_extra_fields(tmp_path: Path) -> None:
+    pipeline = WorkflowPipeline(output_root=tmp_path)
+    topic = TopicInput(title="兼容历史元数据字段测试", duration_seconds=10, scene_count=2)
+    cfg = RuntimeAPIConfig(provider="ark", offline_demo=True, tts_engine="offline")
+    result = pipeline.run_full(topic, cfg)
+
+    meta_path = tmp_path / result.run_id / "meta.json"
+    payload = json.loads(meta_path.read_text(encoding="utf-8"))
+    payload["status"] = "completed"
+    payload["error"] = None
+    meta_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    history = pipeline.list_history()
+    assert len(history) == 1
+    assert history[0].run_id == result.run_id
+
+
+def test_work_dir_cleaned_up_on_pipeline_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipeline = WorkflowPipeline(output_root=tmp_path)
+    topic = TopicInput(title="异常清理临时目录测试", duration_seconds=10, scene_count=2)
+    cfg = RuntimeAPIConfig(provider="ark", offline_demo=True, tts_engine="offline")
+    script, _ = pipeline.generate_script(topic, cfg)
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("simulated assemble failure")
+
+    monkeypatch.setattr("operating.pipeline.assemble_final_video", boom)
+
+    try:
+        pipeline.produce_video(topic, script, cfg)
+    except RuntimeError as exc:
+        assert "simulated assemble failure" in str(exc)
+    else:
+        raise AssertionError("Expected simulated failure")
+
+    work_dirs = list(tmp_path.glob("*/_work"))
+    assert work_dirs == []

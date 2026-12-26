@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +28,8 @@ from operating.schemas import CourseScript, RuntimeAPIConfig, StepMetric, TopicI
 
 logger = get_logger(__name__)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+EventPush = Callable[[dict[str, Any]], None]
 
 
 class ConnectionTestRequest(BaseModel):
@@ -53,6 +55,36 @@ class BatchRunRequest(BaseModel):
 
 def _sse_pack(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def _sse_response(worker_fn: Callable[[EventPush], None]) -> StreamingResponse:
+    """Run a blocking worker in a background thread and stream pushed dicts as SSE events."""
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+    def push(event: dict[str, Any]) -> None:
+        loop.call_soon_threadsafe(queue.put_nowait, event)
+
+    def runner() -> None:
+        try:
+            worker_fn(push)
+        except Exception as exc:
+            logger.exception("SSE worker failed")
+            push({"type": "error", "message": str(exc)})
+        finally:
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+
+    threading.Thread(target=runner, daemon=True).start()
+
+    async def event_stream() -> AsyncIterator[str]:
+        while (item := await queue.get()) is not None:
+            yield _sse_pack(item)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 def create_app(
@@ -81,9 +113,7 @@ def create_app(
     def bootstrap() -> dict[str, Any]:
         sample_file = PROJECT_ROOT / "samples" / "batch_topics.json"
         samples = (
-            [t.model_dump() for t in load_topics_file(sample_file)]
-            if sample_file.is_file()
-            else []
+            [t.model_dump() for t in load_topics_file(sample_file)] if sample_file.is_file() else []
         )
         env_keys_configured = {
             "ark": bool(active_settings.resolve_env_api_key("ark")),
@@ -102,9 +132,7 @@ def create_app(
 
     @app.get("/api/history")
     def history() -> dict[str, Any]:
-        return {
-            "items": [item.model_dump() for item in active_pipeline.list_history(limit=30)]
-        }
+        return {"items": [item.model_dump() for item in active_pipeline.list_history(limit=30)]}
 
     @app.post("/api/test-connection")
     def test_connection(req: ConnectionTestRequest) -> dict[str, Any]:
@@ -123,58 +151,27 @@ def create_app(
 
     @app.post("/api/produce")
     async def produce_video(req: ProduceVideoRequest) -> StreamingResponse:
-        loop = asyncio.get_running_loop()
-        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        def worker(push: EventPush) -> None:
+            if req.script is not None:
+                active_pipeline.produce_video(
+                    req.topic,
+                    req.script,
+                    req.config,
+                    script_metric=req.script_metric,
+                    on_progress=push,
+                )
+            else:
+                active_pipeline.run_full(
+                    req.topic,
+                    req.config,
+                    on_progress=push,
+                )
 
-        def push(event: dict[str, Any]) -> None:
-            loop.call_soon_threadsafe(queue.put_nowait, event)
-
-        def worker() -> None:
-            try:
-                if req.script is not None:
-                    active_pipeline.produce_video(
-                        req.topic,
-                        req.script,
-                        req.config,
-                        script_metric=req.script_metric,
-                        on_progress=push,
-                    )
-                else:
-                    active_pipeline.run_full(
-                        req.topic,
-                        req.config,
-                        on_progress=push,
-                    )
-            except Exception as exc:
-                logger.exception("Video production failed")
-                push({"type": "error", "message": str(exc)})
-            finally:
-                loop.call_soon_threadsafe(queue.put_nowait, None)
-
-        threading.Thread(target=worker, daemon=True).start()
-
-        async def event_stream() -> AsyncIterator[str]:
-            while True:
-                item = await queue.get()
-                if item is None:
-                    break
-                yield _sse_pack(item)
-
-        return StreamingResponse(
-            event_stream(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
+        return _sse_response(worker)
 
     @app.post("/api/batch")
     async def run_batch(req: BatchRunRequest) -> StreamingResponse:
-        loop = asyncio.get_running_loop()
-        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
-
-        def push(event: dict[str, Any]) -> None:
-            loop.call_soon_threadsafe(queue.put_nowait, event)
-
-        def worker() -> None:
+        def worker(push: EventPush) -> None:
             results: list[dict[str, Any]] = []
             failed: list[dict[str, Any]] = []
             total = len(req.topics)
@@ -229,22 +226,8 @@ def create_app(
                     "errors": failed,
                 }
             )
-            loop.call_soon_threadsafe(queue.put_nowait, None)
 
-        threading.Thread(target=worker, daemon=True).start()
-
-        async def event_stream() -> AsyncIterator[str]:
-            while True:
-                item = await queue.get()
-                if item is None:
-                    break
-                yield _sse_pack(item)
-
-        return StreamingResponse(
-            event_stream(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
+        return _sse_response(worker)
 
     return app
 

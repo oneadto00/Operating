@@ -111,4 +111,3 @@ def test_offline_batch_sse_endpoint(tmp_path: Path) -> None:
     assert done is not None
     assert done["succeeded"] == 2
     assert done["failed"] == 0
-

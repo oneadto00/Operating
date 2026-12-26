@@ -7,18 +7,17 @@ import json
 import re
 import time
 from collections.abc import Callable
-from io import BytesIO
 from typing import Any
 
 import httpx
-from PIL import Image, ImageDraw, ImageFont
 
 from operating.config import (
-    MODEL_PRICE_ESTIMATE_CNY,
     PROVIDER_PRESETS,
+    estimate_model_cost,
     get_logger,
     redact_secrets,
 )
+from operating.offline_demo import build_offline_script, render_offline_scene_image
 from operating.schemas import CourseScript, RuntimeAPIConfig, SceneItem, TopicInput
 
 logger = get_logger(__name__)
@@ -26,22 +25,6 @@ logger = get_logger(__name__)
 
 class AIClientError(RuntimeError):
     """User-friendly error with redacted secrets and clear recovery hint."""
-
-
-def _find_cjk_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    candidates = [
-        "/System/Library/Fonts/STHeiti Medium.ttc",
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        "/System/Library/Fonts/PingFang.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
-    ]
-    for path in candidates:
-        try:
-            return ImageFont.truetype(path, size=size)
-        except OSError:
-            continue
-    return ImageFont.load_default()
 
 
 def _extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -59,173 +42,6 @@ def _extract_json_object(raw_text: str) -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise ValueError("LLM output root must be a JSON object")
     return parsed
-
-
-def _estimate_llm_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    prices = MODEL_PRICE_ESTIMATE_CNY["llm_per_1k_tokens"]
-    unit = prices.get(model, prices["default"])
-    return round(((prompt_tokens + completion_tokens) / 1000.0) * unit, 5)
-
-
-def _estimate_image_cost(model: str) -> float:
-    prices = MODEL_PRICE_ESTIMATE_CNY["image_per_item"]
-    return round(prices.get(model, prices["default"]), 5)
-
-
-def _estimate_video_cost(model: str, duration_sec: float) -> float:
-    prices = MODEL_PRICE_ESTIMATE_CNY["video_per_sec"]
-    return round(prices.get(model, prices["default"]) * duration_sec, 5)
-
-
-def build_offline_script(topic: TopicInput) -> CourseScript:
-    """Build a realistic multi-scene Chinese course script for zero-key offline demo mode."""
-    points = topic.selling_points or [
-        "告别手动重复操作，把流程拆成可复用的标准化步骤",
-        "使用参数化提示词模板，换选题也能稳定保持统一风格",
-        "自动串联配音、字幕与质检，单条耗时与成本完全透明",
-    ]
-    per_scene = round(max(4.0, topic.duration_seconds / topic.scene_count), 1)
-    scenes: list[SceneItem] = []
-
-    hook_text = f"别再一条条手动剪视频了！今天带你用清晰工作流搞定《{topic.title}》。"
-    scenes.append(
-        SceneItem(
-            scene_index=1,
-            narration=hook_text,
-            visual_prompt=f"极简科技工作室特写，大屏展示《{topic.title}》创意灵感卡片，光影层次丰富",
-            estimated_duration_sec=per_scene,
-        )
-    )
-
-    for idx in range(2, topic.scene_count):
-        point = points[(idx - 2) % len(points)]
-        scenes.append(
-            SceneItem(
-                scene_index=idx,
-                narration=f"第{idx - 1}步关键技巧：{point}，照着做就能快速上手。",
-                visual_prompt=f"可视化流程图与现代UI界面展示：{point}，清晰聚焦主体",
-                estimated_duration_sec=per_scene,
-            )
-        )
-
-    scenes.append(
-        SceneItem(
-            scene_index=topic.scene_count,
-            narration=f"总结一下，{topic.audience}只要跑通这套模板化流程，就能持续稳定产出高质量短视频。",
-            visual_prompt="干净高级的课程成果展示画面，多张精美短视频卡片整齐排列，温暖高光收尾",
-            estimated_duration_sec=per_scene,
-        )
-    )
-
-    return CourseScript(
-        title=topic.title[:40],
-        hook=hook_text,
-        caption_summary=(
-            f"{topic.title}｜一套可复现的 AI 内容生产工作流演示 #AI课程 #自动化工作流 #短视频运营"
-        ),
-        scenes=scenes,
-    )
-
-
-def render_offline_scene_image(
-    scene_index: int,
-    total_scenes: int,
-    title: str,
-    visual_prompt: str,
-    width: int = 1080,
-    height: int = 1920,
-) -> bytes:
-    """Render a sleek 9:16 storyboard slide PNG locally for offline demo mode."""
-    palettes = [
-        ((16, 24, 52), (56, 40, 128), (56, 189, 248)),
-        ((15, 36, 54), (16, 98, 118), (45, 212, 191)),
-        ((38, 20, 62), (112, 36, 110), (244, 114, 182)),
-        ((24, 30, 56), (52, 72, 146), (129, 140, 248)),
-        ((22, 38, 42), (38, 96, 86), (74, 222, 128)),
-    ]
-    c_top, c_bot, accent = palettes[(scene_index - 1) % len(palettes)]
-
-    img = Image.new("RGB", (width, height), c_top)
-    draw = ImageDraw.Draw(img, "RGBA")
-
-    # Vertical smooth gradient
-    for y in range(height):
-        t = y / max(1, height - 1)
-        r = int(c_top[0] * (1 - t) + c_bot[0] * t)
-        g = int(c_top[1] * (1 - t) + c_bot[1] * t)
-        b = int(c_top[2] * (1 - t) + c_bot[2] * t)
-        draw.line([(0, y), (width, y)], fill=(r, g, b))
-
-    # Decorative glowing geometric circles
-    cx = int(width * (0.25 + 0.15 * (scene_index % 3)))
-    cy = int(height * 0.30)
-    draw.ellipse((cx - 340, cy - 340, cx + 340, cy + 340), fill=(*accent, 38))
-    draw.ellipse((cx - 210, cy - 210, cx + 210, cy + 210), fill=(*accent, 60))
-    draw.ellipse(
-        (width - 260, int(height * 0.56), width + 180, int(height * 0.56) + 440),
-        fill=(255, 255, 255, 22),
-    )
-
-    # Frosted center storyboard card
-    card_margin = 84
-    card_top = 340
-    card_bottom = 1280
-    draw.rounded_rectangle(
-        (card_margin, card_top, width - card_margin, card_bottom),
-        radius=44,
-        fill=(10, 15, 30, 148),
-        outline=(*accent, 170),
-        width=4,
-    )
-
-    badge_font = _find_cjk_font(38)
-    title_font = _find_cjk_font(62)
-    body_font = _find_cjk_font(42)
-    hint_font = _find_cjk_font(30)
-
-    # Scene pill badge
-    pill_text = f"SCENE {scene_index:02d} / {total_scenes:02d}"
-    draw.rounded_rectangle(
-        (card_margin + 56, card_top + 60, card_margin + 410, card_top + 132),
-        radius=28,
-        fill=(*accent, 220),
-    )
-    draw.text((card_margin + 88, card_top + 76), pill_text, font=badge_font, fill=(10, 14, 26))
-
-    # Wrapped course title
-    y_cursor = card_top + 190
-    for line in _wrap_chars(title, 13)[:3]:
-        draw.text((card_margin + 56, y_cursor), line, font=title_font, fill=(255, 255, 255))
-        y_cursor += 86
-
-    # Divider line
-    y_cursor += 26
-    draw.rectangle(
-        (card_margin + 56, y_cursor, card_margin + 220, y_cursor + 8),
-        fill=(*accent, 255),
-    )
-    y_cursor += 48
-
-    # Wrapped scene prompt preview
-    for line in _wrap_chars(visual_prompt, 18)[:6]:
-        draw.text((card_margin + 56, y_cursor), line, font=body_font, fill=(220, 232, 248))
-        y_cursor += 64
-
-    draw.text(
-        (card_margin + 56, card_bottom - 90),
-        "OFFLINE PREVIEW · 填入 API Key 后自动替换为 AI 分镜图",
-        font=hint_font,
-        fill=(165, 185, 215),
-    )
-
-    buf = BytesIO()
-    img.save(buf, format="PNG")
-    return buf.getvalue()
-
-
-def _wrap_chars(text: str, width: int) -> list[str]:
-    clean = " ".join(text.split())
-    return [clean[i : i + width] for i in range(0, len(clean), width)] or [""]
 
 
 class UnifiedAIClient:
@@ -392,8 +208,7 @@ class UnifiedAIClient:
                 {
                     "role": "system",
                     "content": (
-                        "你是严谨的AI课程短视频编导。"
-                        "请严格仅输出合法 JSON 对象，不要包含额外解释。"
+                        "你是严谨的AI课程短视频编导。请严格仅输出合法 JSON 对象，不要包含额外解释。"
                     ),
                 },
                 {"role": "user", "content": rendered_prompt},
@@ -442,8 +257,7 @@ class UnifiedAIClient:
                 normalized_scenes.append(
                     SceneItem(
                         scene_index=idx,
-                        narration=str(item.get("narration", "")).strip()
-                        or f"第{idx}镜讲解内容。",
+                        narration=str(item.get("narration", "")).strip() or f"第{idx}镜讲解内容。",
                         visual_prompt=str(item.get("visual_prompt", "")).strip()
                         or topic.visual_style,
                         estimated_duration_sec=float(
@@ -462,9 +276,10 @@ class UnifiedAIClient:
 
         raw_usage = payload.get("usage")
         usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
-        prompt_tokens = int(usage.get("prompt_tokens", 0) or 0)
-        completion_tokens = int(usage.get("completion_tokens", 0) or 0)
-        cost_cny = _estimate_llm_cost(self.config.llm_model, prompt_tokens, completion_tokens)
+        total_tokens = int(usage.get("prompt_tokens", 0) or 0) + int(
+            usage.get("completion_tokens", 0) or 0
+        )
+        cost_cny = estimate_model_cost("llm", self.config.llm_model, total_tokens / 1000.0)
         return script, elapsed_ms, cost_cny
 
     def _download_binary(self, url: str, action: str) -> bytes:
@@ -560,7 +375,7 @@ class UnifiedAIClient:
         else:
             raise self._safe_error(f"分镜 {scene_index} 生图返回既无 url 也无 b64_json")
 
-        cost_cny = _estimate_image_cost(self.config.image_model)
+        cost_cny = estimate_model_cost("image", self.config.image_model)
         return img_bytes, elapsed_ms, cost_cny
 
     def generate_video_seedance(
@@ -632,5 +447,5 @@ class UnifiedAIClient:
 
         video_bytes = self._download_binary(video_url, "Seedance 视频")
         elapsed_ms = max(1, int((time.monotonic() - started) * 1000))
-        cost_cny = _estimate_video_cost(self.config.video_model, float(duration_sec))
+        cost_cny = estimate_model_cost("video", self.config.video_model, float(duration_sec))
         return video_bytes, elapsed_ms, cost_cny
